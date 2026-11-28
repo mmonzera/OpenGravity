@@ -23,12 +23,13 @@ import {
   AppSettings,
   MemoryItem,
   ModelOption,
-  ProviderId,
+  ProviderConfig,
   SkillItem,
   StyleItem,
   UpdateState,
   UsageSummary,
 } from '../types';
+import { ProvidersHubTab } from './ProvidersHubTab';
 
 export type SettingsTab =
   | 'general'
@@ -57,6 +58,7 @@ interface SettingsModalProps {
   onCheckUpdates: () => void;
   onDownloadUpdate: () => void;
   onInstallUpdate: () => void;
+  onApplySettings?: (settings: AppSettings) => Promise<void> | void;
   onSave: (settings: AppSettings) => void;
   onClose: () => void;
 }
@@ -78,6 +80,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onCheckUpdates,
   onDownloadUpdate,
   onInstallUpdate,
+  onApplySettings,
   onSave,
   onClose,
 }) => {
@@ -125,14 +128,41 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose]);
 
-  const updateProvider = (id: ProviderId, patch: Partial<AppSettings['providers'][ProviderId]>) => {
-    setDraft((prev) => ({
-      ...prev,
-      providers: {
-        ...prev.providers,
-        [id]: { ...prev.providers[id], ...patch },
-      },
-    }));
+  const commitProvidersDraft = (
+    nextProviders: Record<string, ProviderConfig>,
+    preferredDefaultModel?: string
+  ) => {
+    setDraft((prev) => {
+      let nextDefault = prev.defaultModel;
+      const curProv = nextDefault ? nextDefault.split('/')[0] : '';
+      const stillHasDefault =
+        curProv &&
+        nextProviders[curProv]?.enabled &&
+        (nextProviders[curProv]?.models || []).some(
+          (m) => `${curProv}/${m.id}` === nextDefault && m.enabled !== false
+        );
+      if (!stillHasDefault) {
+        nextDefault = preferredDefaultModel || '';
+        if (!nextDefault) {
+          for (const p of Object.values(nextProviders)) {
+            if (!p?.enabled) continue;
+            const fm = (p.models || []).find((m) => m.enabled !== false);
+            if (fm) {
+              nextDefault = `${p.id}/${fm.id}`;
+              break;
+            }
+          }
+        }
+      }
+      const nextDraft: AppSettings = {
+        ...prev,
+        defaultModel: nextDefault,
+        providersV2Migrated: true,
+        providers: nextProviders,
+      };
+      onApplySettings?.(nextDraft);
+      return nextDraft;
+    });
   };
 
   const handleAddMemory = async () => {
@@ -213,7 +243,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     { id: 'styles', label: 'Styles', icon: Paintbrush },
     { id: 'skills', label: 'Skills', icon: Sparkles },
     { id: 'usage', label: 'Usage & Tokens', icon: BarChart3 },
-    { id: 'providers', label: 'Providers', icon: KeyRound },
+    { id: 'providers', label: 'Providers & Models', icon: KeyRound },
     { id: 'connectors', label: 'Connectors (MCP)', icon: Plug },
     { id: 'developer', label: 'Developer', icon: Cpu },
   ];
@@ -1059,45 +1089,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               )}
 
               {tab === 'providers' && (
-                <div className="space-y-3">
-                  {Object.values(draft.providers).map((p) => (
-                    <div
-                      key={p.id}
-                      className="space-y-2 rounded-xl border border-claude-border bg-claude-surface p-4"
-                    >
-                      <div className="flex items-center justify-between">
-                        <span className="font-medium text-claude-text">{p.name}</span>
-                        <label className="flex items-center gap-1.5 text-[11px] text-claude-textSecondary">
-                          <input
-                            type="checkbox"
-                            checked={p.enabled}
-                            onChange={(e) => updateProvider(p.id, { enabled: e.target.checked })}
-                            className="accent-claude-accent"
-                          />
-                          Enabled
-                        </label>
-                      </div>
-                      <input
-                        type="password"
-                        value={p.apiKey}
-                        onChange={(e) => updateProvider(p.id, { apiKey: e.target.value })}
-                        placeholder={
-                          p.id === 'opencode-go'
-                            ? 'Optional (leave empty to use opencode CLI)'
-                            : 'API Key (sk-...)'
-                        }
-                        className="w-full rounded-lg border border-claude-border bg-claude-input px-3 py-1.5 font-mono text-xs text-claude-text"
-                      />
-                      <input
-                        type="text"
-                        value={p.baseUrl}
-                        onChange={(e) => updateProvider(p.id, { baseUrl: e.target.value })}
-                        placeholder="Base URL"
-                        className="w-full rounded-lg border border-claude-border bg-claude-input px-3 py-1.5 font-mono text-[11px] text-claude-textSecondary"
-                      />
-                    </div>
-                  ))}
-                </div>
+                <ProvidersHubTab
+                  providers={draft.providers || {}}
+                  opencodeBinaryPath={draft.opencodeBinaryPath}
+                  useOpencodeCliPrimary={draft.useOpencodeCliPrimary !== false}
+                  onChangeOpencodeConfig={(patch) =>
+                    setDraft((prev) => {
+                      const nextDraft = { ...prev, ...patch };
+                      onApplySettings?.(nextDraft);
+                      return nextDraft;
+                    })
+                  }
+                  onCommitProviders={commitProvidersDraft}
+                />
               )}
 
               {tab === 'connectors' && (

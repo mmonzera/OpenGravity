@@ -91,7 +91,7 @@ const MainWorkspace: React.FC = () => {
     binaryPath: '',
   });
 
-  const [selectedModel, setSelectedModel] = useState('opencode-go/gemini-4-argon');
+  const [selectedModel, setSelectedModel] = useState('');
   const [agentMode, setAgentMode] = useState<AgentMode>('harness-ask');
   const [draftStyleId, setDraftStyleId] = useState('normal');
   const [draftThinking, setDraftThinking] = useState<ThinkingLevel>('med');
@@ -208,6 +208,11 @@ const MainWorkspace: React.FC = () => {
       ]);
       setOpencodeHealth(health);
       setModels(modelList);
+      const validDefault =
+        state.settings?.defaultModel && modelList.some((m: any) => m.id === state.settings.defaultModel)
+          ? state.settings.defaultModel
+          : modelList[0]?.id || '';
+      setSelectedModel(validDefault);
       setMcpServers(mcpList);
       setMemories(memList || []);
       setSkills(skillList || []);
@@ -1183,6 +1188,13 @@ const MainWorkspace: React.FC = () => {
     ]);
     setOpencodeHealth(health);
     setModels(modelList);
+    setSelectedModel((prev) => {
+      if (prev && modelList.some((m: any) => m.id === prev)) return prev;
+      if (saved?.defaultModel && modelList.some((m: any) => m.id === saved.defaultModel)) {
+        return saved.defaultModel;
+      }
+      return modelList[0]?.id || '';
+    });
   };
 
   const handleToggleTheme = async () => {
@@ -1671,6 +1683,10 @@ const MainWorkspace: React.FC = () => {
             }
             onOpenMcpModal={() => setShowMcpModal(true)}
             onOpenProjectsModal={() => setShowProjectsModal(true)}
+            onOpenProvidersModal={() => {
+              setSettingsTab('providers');
+              setShowSettingsModal(true);
+            }}
           />
 
           {splitSessionOpen && (
@@ -1978,6 +1994,7 @@ const MainWorkspace: React.FC = () => {
           onCheckUpdates={handleCheckUpdates}
           onDownloadUpdate={handleDownloadUpdate}
           onInstallUpdate={handleInstallUpdate}
+          onApplySettings={handleSaveSettings}
           onSave={handleSaveSettings}
           onClose={() => setShowSettingsModal(false)}
         />

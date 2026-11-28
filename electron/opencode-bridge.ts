@@ -334,13 +334,38 @@ export class OpenCodeBridge {
     });
   }
 
-  async listModels(): Promise<any[]> {
-    const bin = this.getOpenCodeBinaryPath();
-    const fallback = [...DEFAULT_OPENCODE_GO_MODELS];
+  async getOpencodeDetailedStatus(includeModels = false): Promise<{
+    installed: boolean;
+    version: string;
+    binaryPath: string;
+    authenticated: boolean;
+    accounts: string[];
+    models: Array<{
+      id: string;
+      label: string;
+      enabled: boolean;
+      supportsThinking?: boolean;
+      supportsVision?: boolean;
+      isFree?: boolean;
+      contextWindow?: number;
+    }>;
+  }> {
+    const health = await this.checkOpencodeHealth();
+    if (!health.available) {
+      return {
+        installed: false,
+        version: '',
+        binaryPath: health.binaryPath,
+        authenticated: false,
+        accounts: [],
+        models: [],
+      };
+    }
 
-    const cliModels: string[] = await new Promise((resolve) => {
+    const bin = this.getOpenCodeBinaryPath();
+    const accounts: string[] = await new Promise((resolve) => {
       try {
-        const child = this.spawnBinary(bin, ['models'], {
+        const child = this.spawnBinary(bin, ['auth', 'list'], {
           stdio: ['ignore', 'pipe', 'pipe'],
           windowsHide: true,
         });
@@ -350,16 +375,24 @@ export class OpenCodeBridge {
           this.utilityProcesses.delete(child);
           killProcessTree(child);
           resolve([]);
-        }, 6000);
+        }, 5000);
         child.stdout?.on('data', (d) => (out += d.toString()));
+        child.stderr?.on('data', (d) => (out += d.toString()));
         child.on('close', () => {
           clearTimeout(timer);
           this.utilityProcesses.delete(child);
-          const lines = out
+          const clean = out.replace(/\x1b\[[0-9;]*[a-zA-Z]/g, '');
+          const rows = clean
             .split(/\r?\n/)
             .map((l) => l.trim())
-            .filter((l) => l.includes('/'));
-          resolve(lines);
+            .filter(
+              (l) =>
+                Boolean(l) &&
+                !/^[-─]+$/.test(l) &&
+                !/no (credentials|accounts|integrations)/i.test(l) &&
+                !/^none$/i.test(l)
+            );
+          resolve(rows);
         });
         child.on('error', () => {
           clearTimeout(timer);
@@ -371,65 +404,550 @@ export class OpenCodeBridge {
       }
     });
 
-    const modelMap = new Map<string, any>();
-    for (const m of fallback) {
-      modelMap.set(m.id, m);
-    }
+    let models: Array<{
+      id: string;
+      label: string;
+      enabled: boolean;
+      supportsThinking?: boolean;
+      supportsVision?: boolean;
+      isFree?: boolean;
+      contextWindow?: number;
+    }> = [];
 
-    for (const fullId of cliModels) {
-      if (!modelMap.has(fullId)) {
+    if (includeModels) {
+      const cliLines: string[] = await new Promise((resolve) => {
+        try {
+          const child = this.spawnBinary(bin, ['models'], {
+            stdio: ['ignore', 'pipe', 'pipe'],
+            windowsHide: true,
+          });
+          this.utilityProcesses.add(child);
+          let out = '';
+          const timer = setTimeout(() => {
+            this.utilityProcesses.delete(child);
+            killProcessTree(child);
+            resolve([]);
+          }, 6000);
+          child.stdout?.on('data', (d) => (out += d.toString()));
+          child.on('close', () => {
+            clearTimeout(timer);
+            this.utilityProcesses.delete(child);
+            resolve(
+              out
+                .split(/\r?\n/)
+                .map((l) => l.trim())
+                .filter((l) => l.includes('/'))
+            );
+          });
+          child.on('error', () => {
+            clearTimeout(timer);
+            this.utilityProcesses.delete(child);
+            resolve([]);
+          });
+        } catch {
+          resolve([]);
+        }
+      });
+
+      const byId = new Map<string, any>();
+      for (const m of DEFAULT_OPENCODE_GO_MODELS) {
+        const shortId = m.id.replace(/^opencode-go\//, '');
+        byId.set(shortId, {
+          id: shortId,
+          label: m.label,
+          enabled: true,
+          supportsThinking: Boolean((m as any).supportsThinking),
+          supportsVision: Boolean((m as any).supportsVision),
+          isFree: Boolean((m as any).isFree),
+          contextWindow: m.contextWindow || 128000,
+        });
+      }
+      for (const fullId of cliLines) {
         const [prov, ...rest] = fullId.split('/');
-        const name = rest.join('/');
-        if (prov === 'opencode-go') {
-          modelMap.set(fullId, {
-            id: fullId,
-            label: name
+        const shortId = rest.join('/');
+        if (prov === 'opencode-go' && shortId && !byId.has(shortId)) {
+          byId.set(shortId, {
+            id: shortId,
+            label: shortId
               .split('-')
               .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
               .join(' '),
-            provider: 'opencode-go',
+            enabled: true,
             supportsThinking: true,
-            isFree: name.includes('free'),
-            description: 'OpenCode Go CLI Model',
+            supportsVision: true,
+            isFree: shortId.includes('free'),
+            contextWindow: 128000,
           });
         }
       }
+      models = Array.from(byId.values());
     }
 
+    return {
+      installed: true,
+      version: health.version,
+      binaryPath: health.binaryPath,
+      authenticated: accounts.length > 0,
+      accounts,
+      models,
+    };
+  }
+
+  async installOpencodeCli(): Promise<{ ok: boolean; output: string; status: any }> {
+    const out = await new Promise<{ code: number | null; output: string }>((resolve) => {
+      try {
+        const cmd = process.platform === 'win32' ? 'cmd.exe' : 'npm';
+        const args =
+          process.platform === 'win32'
+            ? ['/d', '/s', '/c', 'npm.cmd install -g @opencode/cli@latest 2>&1']
+            : ['install', '-g', '@opencode/cli@latest'];
+        const child = spawn(cmd, args, {
+          stdio: ['ignore', 'pipe', 'pipe'],
+          windowsHide: true,
+        });
+        this.utilityProcesses.add(child);
+        let log = '';
+        const timer = setTimeout(() => {
+          this.utilityProcesses.delete(child);
+          killProcessTree(child);
+          resolve({ code: -1, output: log + '\nTimed out after 180s.' });
+        }, 180000);
+        child.stdout?.on('data', (d) => (log += d.toString()));
+        child.stderr?.on('data', (d) => (log += d.toString()));
+        child.on('close', (code) => {
+          clearTimeout(timer);
+          this.utilityProcesses.delete(child);
+          resolve({ code, output: log.trim() });
+        });
+        child.on('error', (err) => {
+          clearTimeout(timer);
+          this.utilityProcesses.delete(child);
+          resolve({ code: -1, output: err?.message || String(err) });
+        });
+      } catch (e: any) {
+        resolve({ code: -1, output: e?.message || String(e) });
+      }
+    });
+
+    const status = await this.getOpencodeDetailedStatus(true);
+    return {
+      ok: status.installed && out.code === 0,
+      output: out.output,
+      status,
+    };
+  }
+
+  async launchOpencodeOAuth(mode: 'login' | 'logout'): Promise<{ ok: boolean; message: string }> {
+    const bin = this.getOpenCodeBinaryPath() || 'opencode';
+    try {
+      if (process.platform === 'win32') {
+        const scriptPath = path.join(os.tmpdir(), `opengravity-opencode-${mode}.cmd`);
+        const content = [
+          '@echo off',
+          `title OpenGravity - OpenCode CLI ${mode === 'login' ? 'OAuth Sign In' : 'Logout'}`,
+          `echo Running: opencode auth ${mode}`,
+          'echo.',
+          `"${bin}" auth ${mode}`,
+          'echo.',
+          'echo Selesai! Tutup terminal ini lalu klik "Refresh Status" di OpenGravity Settings.',
+          'pause',
+        ].join('\r\n');
+        fs.writeFileSync(scriptPath, content, 'utf-8');
+        spawn('cmd.exe', ['/c', 'start', '""', scriptPath], {
+          detached: true,
+          stdio: 'ignore',
+          windowsHide: false,
+        }).unref();
+      } else if (process.platform === 'darwin') {
+        const osa = `tell application "Terminal" to do script "${bin.replace(/"/g, '\\"')} auth ${mode}"\ntell application "Terminal" to activate`;
+        spawn('osascript', ['-e', osa], { detached: true, stdio: 'ignore' }).unref();
+      } else {
+        spawn('x-terminal-emulator', ['-e', `${bin} auth ${mode}`], {
+          detached: true,
+          stdio: 'ignore',
+        }).unref();
+      }
+      return {
+        ok: true,
+        message:
+          mode === 'login'
+            ? 'Terminal OAuth dibuka. Selesaikan Sign In di browser/terminal lalu klik Refresh Status.'
+            : 'Terminal logout dibuka. Setelah selesai klik Refresh Status.',
+      };
+    } catch (err: any) {
+      return {
+        ok: false,
+        message: err?.message || `Gagal membuka terminal untuk opencode auth ${mode}.`,
+      };
+    }
+  }
+
+  async testAndFetchProviderModels(provider: any): Promise<{
+    ok: boolean;
+    message: string;
+    models: Array<{
+      id: string;
+      label: string;
+      enabled: boolean;
+      supportsThinking?: boolean;
+      supportsVision?: boolean;
+      supportsImageGen?: boolean;
+      isFree?: boolean;
+      contextWindow?: number;
+    }>;
+  }> {
+    const id = String(provider?.id || '').trim();
+    const protocol =
+      provider?.protocol ||
+      (id === 'anthropic'
+        ? 'anthropic'
+        : id === 'gemini' || provider?.templateId === 'gemini'
+        ? 'gemini-openai'
+        : id === 'opencode-go'
+        ? 'opencode-cli'
+        : 'openai-compat');
+    const apiKey = String(provider?.apiKey || '').trim();
+    const cleanBase = String(provider?.baseUrl || '').trim().replace(/\/$/, '');
+    const prevEnabled = new Map<string, boolean>(
+      (Array.isArray(provider?.models) ? provider.models : []).map((m: any) => [
+        String(m.id),
+        m.enabled !== false,
+      ])
+    );
+
+    try {
+      if (protocol === 'opencode-cli') {
+        if (!apiKey) {
+          const st = await this.getOpencodeDetailedStatus(true);
+          if (!st.installed) {
+            return {
+              ok: false,
+              message: 'OpenCode CLI belum terinstall. Klik "Install CLI" terlebih dahulu.',
+              models: [],
+            };
+          }
+          if (!st.authenticated) {
+            return {
+              ok: false,
+              message: 'OpenCode CLI belum Sign In OAuth. Klik "Sign In OAuth" terlebih dahulu.',
+              models: [],
+            };
+          }
+          const merged = st.models.map((m) => ({
+            ...m,
+            enabled: prevEnabled.has(m.id) ? Boolean(prevEnabled.get(m.id)) : true,
+          }));
+          return {
+            ok: true,
+            message: `Terhubung ke ${st.version} (${st.accounts.length} akun aktif) • ${merged.length} model siap.`,
+            models: merged,
+          };
+        }
+        const zenUrl = cleanBase ? `${cleanBase}/models` : 'https://opencode.ai/zen/v1/models';
+        const res = await fetch(zenUrl, {
+          headers: { Authorization: `Bearer ${apiKey}` },
+          signal: AbortSignal.timeout(10000),
+        });
+        if (res.ok) {
+          const json: any = await res.json();
+          const data: any[] = Array.isArray(json?.data) ? json.data : [];
+          if (data.length > 0) {
+            const models = data.map((m) => {
+              const mid = String(m.id || '').replace(/^opencode-go\//, '');
+              return {
+                id: mid,
+                label: String(m.name || mid),
+                enabled: prevEnabled.has(mid) ? Boolean(prevEnabled.get(mid)) : true,
+                supportsThinking: /pro|max|glm|kimi|gemini|claude|gpt|grok/i.test(mid),
+                supportsVision: true,
+                isFree: mid.includes('free'),
+                contextWindow: Number(m.context_length || 128000),
+              };
+            });
+            return { ok: true, message: `Zen API Key valid! ${models.length} model ditemukan.`, models };
+          }
+        }
+        const defaults = DEFAULT_OPENCODE_GO_MODELS.map((m) => {
+          const sid = m.id.replace(/^opencode-go\//, '');
+          return {
+            id: sid,
+            label: m.label,
+            enabled: prevEnabled.has(sid) ? Boolean(prevEnabled.get(sid)) : true,
+            supportsThinking: Boolean((m as any).supportsThinking),
+            supportsVision: Boolean((m as any).supportsVision),
+            isFree: Boolean((m as any).isFree),
+            contextWindow: m.contextWindow || 128000,
+          };
+        });
+        return { ok: true, message: `API Key disimpan (${defaults.length} model OpenCode Go).`, models: defaults };
+      }
+
+      if (protocol === 'gemini-openai') {
+        if (!apiKey) {
+          return { ok: false, message: 'Masukkan Google Gemini API Key terlebih dahulu.', models: [] };
+        }
+        const res = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`,
+          { signal: AbortSignal.timeout(12000) }
+        );
+        if (!res.ok) {
+          const errTxt = await res.text();
+          return { ok: false, message: `Gemini API Error (${res.status}): ${errTxt.slice(0, 240)}`, models: [] };
+        }
+        const json: any = await res.json();
+        const rawList: any[] = Array.isArray(json?.models) ? json.models : [];
+        const filtered = rawList
+          .filter((m) => {
+            const n = String(m?.name || '');
+            const methods: string[] = Array.isArray(m?.supportedGenerationMethods)
+              ? m.supportedGenerationMethods
+              : [];
+            return (
+              n &&
+              !/embedding|aqa|tts|veo|attribution/i.test(n) &&
+              (methods.includes('generateContent') || methods.includes('predict'))
+            );
+          })
+          .map((m) => {
+            const rawId = String(m.name).replace(/^models\//, '');
+            const supportsImageGen = /image|imagen/i.test(rawId);
+            const hasPrev = prevEnabled.has(rawId);
+            const defaultOn = /gemini-2\.5-(pro|flash|flash-image)|gemini-2\.0-flash-exp/i.test(rawId);
+            return {
+              id: rawId,
+              label: String(m.displayName || rawId),
+              enabled: hasPrev ? Boolean(prevEnabled.get(rawId)) : defaultOn,
+              supportsThinking: /2\.5|thinking|pro/i.test(rawId) && !supportsImageGen,
+              supportsVision: true,
+              supportsImageGen,
+              contextWindow: Number(m.inputTokenLimit || 200000),
+            };
+          });
+        if (!filtered.some((m) => m.id === 'gemini-2.5-flash-image')) {
+          filtered.unshift({
+            id: 'gemini-2.5-flash-image',
+            label: 'Gemini 2.5 Flash Image · Nano Banana',
+            enabled: prevEnabled.has('gemini-2.5-flash-image')
+              ? Boolean(prevEnabled.get('gemini-2.5-flash-image'))
+              : true,
+            supportsThinking: false,
+            supportsVision: true,
+            supportsImageGen: true,
+            contextWindow: 128000,
+          });
+        }
+        if (!filtered.some((m) => m.enabled)) {
+          filtered.slice(0, 4).forEach((m) => (m.enabled = true));
+        }
+        return {
+          ok: true,
+          message: `Google Gemini terhubung! Ditemukan ${filtered.length} model.`,
+          models: filtered,
+        };
+      }
+
+      if (protocol === 'anthropic') {
+        if (!apiKey) {
+          return { ok: false, message: 'Masukkan Anthropic API Key terlebih dahulu.', models: [] };
+        }
+        const base = cleanBase || 'https://api.anthropic.com/v1';
+        const res = await fetch(`${base}/models`, {
+          headers: {
+            'x-api-key': apiKey,
+            'anthropic-version': '2023-06-01',
+          },
+          signal: AbortSignal.timeout(12000),
+        });
+        if (!res.ok) {
+          const errTxt = await res.text();
+          return { ok: false, message: `Anthropic API Error (${res.status}): ${errTxt.slice(0, 240)}`, models: [] };
+        }
+        const json: any = await res.json();
+        const data: any[] = Array.isArray(json?.data) ? json.data : [];
+        const models = data.map((m, idx) => {
+          const mid = String(m.id || '');
+          return {
+            id: mid,
+            label: String(m.display_name || mid),
+            enabled: prevEnabled.has(mid) ? Boolean(prevEnabled.get(mid)) : idx < 8,
+            supportsThinking: /sonnet-4|opus-4|3-7|haiku-4/i.test(mid),
+            supportsVision: true,
+            contextWindow: 200000,
+          };
+        });
+        return {
+          ok: true,
+          message: `Anthropic terhubung! Ditemukan ${models.length} model.`,
+          models,
+        };
+      }
+
+      if (provider?.authType !== 'local' && !apiKey) {
+        return { ok: false, message: 'Masukkan API Key terlebih dahulu.', models: [] };
+      }
+      if (!cleanBase) {
+        return { ok: false, message: 'Masukkan Base URL endpoint terlebih dahulu.', models: [] };
+      }
+
+      const headers: Record<string, string> = {};
+      if (apiKey) headers['Authorization'] = `Bearer ${apiKey}`;
+
+      let rawModels: any[] = [];
+      let fetchErr = '';
+      try {
+        const res = await fetch(`${cleanBase}/models`, {
+          headers,
+          signal: AbortSignal.timeout(12000),
+        });
+        if (res.ok) {
+          const json: any = await res.json();
+          rawModels = Array.isArray(json?.data)
+            ? json.data
+            : Array.isArray(json?.models)
+            ? json.models
+            : [];
+        } else {
+          fetchErr = `HTTP ${res.status}: ${(await res.text()).slice(0, 240)}`;
+        }
+      } catch (e: any) {
+        fetchErr = e?.message || String(e);
+      }
+
+      if (rawModels.length === 0 && cleanBase.includes('11434')) {
+        try {
+          const ollamaRoot = cleanBase.replace(/\/v1$/, '');
+          const res = await fetch(`${ollamaRoot}/api/tags`, { signal: AbortSignal.timeout(6000) });
+          if (res.ok) {
+            const json: any = await res.json();
+            rawModels = Array.isArray(json?.models)
+              ? json.models.map((m: any) => ({ id: m.name, name: m.name }))
+              : [];
+            fetchErr = '';
+          }
+        } catch {}
+      }
+
+      if (fetchErr && rawModels.length === 0) {
+        return { ok: false, message: `Gagal terhubung ke ${cleanBase}/models (${fetchErr})`, models: [] };
+      }
+
+      const cleaned = rawModels
+        .map((m) => String(m?.id || m?.name || '').trim())
+        .filter(
+          (mid) =>
+            Boolean(mid) &&
+            !/^(text-embedding|embedding|whisper|tts-|dall-e|omni-moderation|babbage|davinci)/i.test(mid)
+        );
+
+      const models = cleaned.map((mid, idx) => {
+        const obj = rawModels.find((x) => (x?.id || x?.name) === mid);
+        return {
+          id: mid,
+          label: String(obj?.name && obj.name !== mid ? obj.name : mid),
+          enabled: prevEnabled.has(mid) ? Boolean(prevEnabled.get(mid)) : cleaned.length <= 14 || idx < 10,
+          supportsThinking: /r1|reasoner|o1|o3|o4|thinking|sonnet-4|opus|qwen3/i.test(mid),
+          supportsVision: /vision|gpt-4o|gpt-4\.1|claude|gemini|vl/i.test(mid),
+          isFree: /:free$|\bfree\b/i.test(mid),
+          contextWindow: Number(obj?.context_length || 128000),
+        };
+      });
+
+      return {
+        ok: true,
+        message: `Terhubung! Ditemukan ${models.length} model dari ${cleanBase}.`,
+        models,
+      };
+    } catch (err: any) {
+      return {
+        ok: false,
+        message: err?.message || String(err),
+        models: [],
+      };
+    }
+  }
+
+  async listModels(): Promise<any[]> {
     const settings = this.storage.getSettings();
-    const extraModels = [
-      { id: 'anthropic/claude-sonnet-4-5', label: 'Claude Sonnet 4.5 (Direct API)', provider: 'anthropic', supportsThinking: true, supportsVision: true, contextWindow: 200000 },
-      { id: 'openai/gpt-4.1', label: 'GPT-4.1 (Direct API)', provider: 'openai', supportsVision: true, contextWindow: 128000 },
-      {
-        id: 'gemini/gemini-2.5-flash-image',
-        label: 'Gemini 2.5 Flash Image · Nano Banana (Google API)',
-        provider: 'gemini',
-        supportsThinking: false,
-        supportsVision: true,
-        contextWindow: 128000,
-        description: 'Google Gemini API • Generate gambar & tempel otomatis ke Stitch Canvas',
-      },
-      {
-        id: 'gemini/gemini-2.5-flash',
-        label: 'Gemini 2.5 Flash (Google API)',
-        provider: 'gemini',
-        supportsThinking: true,
-        supportsVision: true,
-        contextWindow: 200000,
-        description: 'Google Gemini API • Coding cepat + tool generate_image',
-      },
-      { id: 'gemini/gemini-2.5-pro', label: 'Gemini 2.5 Pro (Google API)', provider: 'gemini', supportsThinking: true, supportsVision: true, contextWindow: 200000 },
-      { id: 'openrouter/anthropic/claude-sonnet-4.5', label: 'OpenRouter: Claude Sonnet 4.5', provider: 'openrouter', supportsThinking: true, contextWindow: 200000 },
-      { id: 'ollama/qwen2.5-coder:14b', label: 'Ollama: Qwen 2.5 Coder 14B', provider: 'ollama', contextWindow: 64000 },
-    ];
-    for (const em of extraModels) {
-      const pCfg = settings?.providers?.[em.provider];
-      if (pCfg?.enabled) {
-        modelMap.set(em.id, em);
+    const providers = settings?.providers || {};
+    const result: any[] = [];
+    const seenIds = new Set<string>();
+
+    for (const rawProv of Object.values(providers)) {
+      const p = rawProv as any;
+      if (!p || !p.id || p.enabled === false) continue;
+
+      const protocol =
+        p.protocol ||
+        (p.id === 'anthropic'
+          ? 'anthropic'
+          : p.id === 'gemini' || p.templateId === 'gemini'
+          ? 'gemini-openai'
+          : p.id === 'opencode-go'
+          ? 'opencode-cli'
+          : 'openai-compat');
+
+      if (protocol === 'opencode-cli' || p.id === 'opencode-go') {
+        const hasKey = Boolean(String(p.apiKey || '').trim());
+        let pModels = Array.isArray(p.models) ? p.models : [];
+        if (pModels.length === 0) {
+          const st = await this.getOpencodeDetailedStatus(true);
+          if (!hasKey && (!st.installed || !st.authenticated)) {
+            continue;
+          }
+          pModels = st.models;
+        }
+        for (const m of pModels) {
+          if (m.enabled === false) continue;
+          const cleanModelId = String(m.id || '').replace(/^opencode-go\//, '');
+          if (!cleanModelId) continue;
+          const fullId = `${p.id}/${cleanModelId}`;
+          if (seenIds.has(fullId)) continue;
+          seenIds.add(fullId);
+          result.push({
+            id: fullId,
+            label: m.label || cleanModelId,
+            provider: p.id,
+            providerName: p.name || 'OpenCode Go',
+            supportsThinking: Boolean(m.supportsThinking),
+            supportsVision: m.supportsVision !== false,
+            supportsImageGen: Boolean(m.supportsImageGen),
+            isFree: Boolean(m.isFree),
+            contextWindow: m.contextWindow || 128000,
+            description: `${p.name || 'OpenCode Go'} • ${cleanModelId}`,
+          });
+        }
+        continue;
+      }
+
+      const hasKey = Boolean(String(p.apiKey || '').trim());
+      if (p.authType !== 'local' && !hasKey) {
+        continue;
+      }
+
+      const pModels = Array.isArray(p.models) ? p.models : [];
+      for (const m of pModels) {
+        if (m.enabled === false) continue;
+        const rawMid = String(m.id || '').trim();
+        if (!rawMid) continue;
+        const fullId = `${p.id}/${rawMid}`;
+        if (seenIds.has(fullId)) continue;
+        seenIds.add(fullId);
+        result.push({
+          id: fullId,
+          label: m.label || rawMid,
+          provider: p.id,
+          providerName: p.name || p.id,
+          supportsThinking: Boolean(m.supportsThinking),
+          supportsVision: m.supportsVision !== false,
+          supportsImageGen: Boolean(m.supportsImageGen || /image|imagen/i.test(rawMid)),
+          isFree: Boolean(m.isFree),
+          contextWindow: m.contextWindow || 128000,
+          description: `${p.name || p.id} • ${rawMid}`,
+        });
       }
     }
 
-    return Array.from(modelMap.values());
+    return result;
   }
 
   cancelStream(conversationId: string) {
@@ -524,7 +1042,11 @@ export class OpenCodeBridge {
     this.activeAbortControllers.set(payload.conversationId, abortCtrl);
 
     const settings = this.storage.getSettings();
-    const isOpencodeGo = payload.model.startsWith('opencode-go/');
+    const [modelProviderId] = String(payload.model || '').split('/');
+    const providerCfg = settings?.providers?.[modelProviderId];
+    const isOpencodeGo =
+      providerCfg?.protocol === 'opencode-cli' ||
+      modelProviderId === 'opencode-go';
     const project = this.storage.getProjectById(payload.projectId);
     const workspaceDir = payload.workspacePath || project?.workspacePath || getDefaultWorkspaceDir();
     const turnStartMs = Date.now();
@@ -546,7 +1068,12 @@ export class OpenCodeBridge {
     };
 
     try {
-      const opencodeKey = settings?.providers?.['opencode-go']?.apiKey;
+      if (!providerCfg || providerCfg.enabled === false) {
+        throw new Error(
+          `Provider "${modelProviderId || 'unknown'}" belum dihubungkan atau sedang dinonaktifkan. Buka Settings > Providers & Models.`
+        );
+      }
+      const opencodeKey = providerCfg.apiKey;
       const shouldUseOpencodeCli =
         isOpencodeGo && settings?.useOpencodeCliPrimary !== false && !opencodeKey;
 
@@ -914,14 +1441,22 @@ export class OpenCodeBridge {
     noteText?: string;
   }> {
     const settings = this.storage.getSettings();
+    const providers = settings?.providers || {};
+    const geminiEntry = (Object.values(providers) as any[]).find(
+      (p) =>
+        p &&
+        p.enabled !== false &&
+        (p.id === 'gemini' || p.templateId === 'gemini' || p.protocol === 'gemini-openai') &&
+        String(p.apiKey || '').trim()
+    );
     const apiKey =
-      settings?.providers?.gemini?.apiKey?.trim() ||
+      geminiEntry?.apiKey?.trim() ||
       process.env.GEMINI_API_KEY?.trim() ||
       process.env.GOOGLE_API_KEY?.trim() ||
       '';
     if (!apiKey) {
       throw new Error(
-        'Google Gemini API Key belum diisi. Buka Settings > Providers > Google Gemini lalu masukkan API Key dari Google AI Studio.'
+        'Google Gemini API Key belum diisi. Buka Settings > Providers & Models lalu tambahkan Google Gemini beserta API Key-nya.'
       );
     }
 
@@ -1088,18 +1623,30 @@ export class OpenCodeBridge {
     const modelName = modelParts.join('/') || payload.model;
     const providerCfg = settings?.providers?.[providerId];
 
-    if (!providerCfg) {
-      throw new Error(`Provider "${providerId}" is not configured.`);
+    if (!providerCfg || providerCfg.enabled === false) {
+      throw new Error(
+        `Provider "${providerId}" belum dihubungkan atau dinonaktifkan. Buka Settings > Providers & Models.`
+      );
     }
+
+    const isGeminiProvider =
+      providerCfg.protocol === 'gemini-openai' ||
+      providerCfg.templateId === 'gemini' ||
+      providerId === 'gemini';
+    const isAnthropicProvider =
+      providerCfg.protocol === 'anthropic' ||
+      providerCfg.templateId === 'anthropic' ||
+      providerId === 'anthropic';
+    const isLocalProvider = providerCfg.authType === 'local' || providerId === 'ollama';
 
     const apiKey =
       providerCfg.apiKey ||
-      (providerId === 'gemini'
+      (isGeminiProvider
         ? process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || ''
         : '');
-    if (!apiKey && providerId !== 'ollama') {
+    if (!apiKey && !isLocalProvider) {
       throw new Error(
-        `API Key untuk provider "${providerCfg.name}" belum diisi. Buka Settings > Providers atau gunakan OpenCode Go CLI.`
+        `API Key untuk provider "${providerCfg.name}" belum diisi. Buka Settings > Providers & Models.`
       );
     }
 
@@ -1112,7 +1659,7 @@ export class OpenCodeBridge {
     // Seamless mode when user selects a dedicated Gemini Image model (e.g. gemini/gemini-2.5-flash-image):
     // generate the image via Google Gemini native REST API, then either integrate it into the existing
     // <antArtifact> UI page with gemini-2.5-flash or present it inside Stitch Canvas.
-    if (providerId === 'gemini' && modelName.includes('image')) {
+    if (isGeminiProvider && modelName.includes('image')) {
       const lastUser = [...payload.messages].reverse().find((m) => m.role === 'user');
       const userReq = String(lastUser?.content || 'Modern editorial hero visual').trim();
       const prevArtifactMsg = [...payload.messages]
@@ -1287,10 +1834,7 @@ export class OpenCodeBridge {
     const includeTools =
       payload.agentMode !== 'chat' ||
       effectiveWebEnabled ||
-      providerId === 'gemini' ||
-      providerId === 'openai' ||
-      providerId === 'anthropic' ||
-      providerId === 'openrouter';
+      !isLocalProvider;
     const harnessDefsToSend =
       payload.agentMode === 'chat'
         ? activeHarnessTools.filter(
@@ -1358,7 +1902,7 @@ export class OpenCodeBridge {
       let assistantText = '';
       let orderedCalls: Array<{ id: string; name: string; argsRaw: string }> = [];
 
-      if (providerId === 'anthropic') {
+      if (isAnthropicProvider) {
         const res = await this.callAnthropicMessagesStream(
           providerCfg.baseUrl,
           apiKey,
@@ -1374,8 +1918,9 @@ export class OpenCodeBridge {
         assistantText = res.assistantText;
         orderedCalls = res.toolCalls;
       } else {
+        const compatId = isGeminiProvider ? 'gemini' : providerId;
         const res = await this.callOpenAiCompatStream(
-          providerId,
+          compatId,
           providerCfg.baseUrl,
           apiKey,
           modelName,

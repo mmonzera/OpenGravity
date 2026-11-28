@@ -6,29 +6,53 @@ export type ThinkingLevel = 'off' | 'low' | 'med' | 'high';
 
 export type WebSearchProvider = 'duckduckgo' | 'searxng' | 'brave' | 'tavily';
 
-export type ProviderId =
-  | 'opencode-go'
-  | 'anthropic'
-  | 'openai'
-  | 'gemini'
-  | 'openrouter'
-  | 'ollama';
+export type ProviderId = string;
+
+export type ProviderAuthType = 'cli-oauth' | 'api-key' | 'local' | 'custom-openai';
+export type ProviderProtocol = 'opencode-cli' | 'anthropic' | 'gemini-openai' | 'openai-compat';
+
+export interface ProviderModelEntry {
+  id: string;
+  label: string;
+  enabled: boolean;
+  supportsThinking?: boolean;
+  supportsVision?: boolean;
+  supportsImageGen?: boolean;
+  isFree?: boolean;
+  contextWindow?: number;
+}
 
 export interface ProviderConfig {
-  id: ProviderId;
+  id: string;
+  templateId?: string;
   name: string;
+  authType?: ProviderAuthType;
+  protocol?: ProviderProtocol;
   apiKey: string;
   baseUrl: string;
   enabled: boolean;
+  connectedAt?: number;
+  models?: ProviderModelEntry[];
+}
+
+export interface OpencodeCliStatus {
+  installed: boolean;
+  version: string;
+  binaryPath: string;
+  authenticated: boolean;
+  accounts: string[];
+  models?: ProviderModelEntry[];
 }
 
 export interface ModelOption {
   id: string;
   label: string;
   provider: ProviderId;
+  providerName?: string;
   description?: string;
   supportsThinking?: boolean;
   supportsVision?: boolean;
+  supportsImageGen?: boolean;
   isFree?: boolean;
   contextWindow?: number;
 }
@@ -371,7 +395,8 @@ export interface AppSettings {
   braveApiKey: string;
   tavilyApiKey: string;
   approvedWebDomains: string[];
-  providers: Record<ProviderId, ProviderConfig>;
+  providersV2Migrated?: boolean;
+  providers: Record<string, ProviderConfig>;
 }
 
 export interface StreamEvent {

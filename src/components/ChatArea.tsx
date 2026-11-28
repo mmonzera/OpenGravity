@@ -128,6 +128,7 @@ interface ChatAreaProps {
   onToolDecision: (toolCallId: string, decision: 'approve' | 'always-allow' | 'deny') => void;
   onOpenMcpModal: () => void;
   onOpenProjectsModal: () => void;
+  onOpenProvidersModal?: () => void;
 }
 
 const CATEGORY_CHIPS: Array<{
@@ -233,6 +234,7 @@ interface ComposerBoxProps {
   onCaptureScreen: () => void;
   onOpenMcpModal: () => void;
   onOpenProjectsModal: () => void;
+  onOpenProvidersModal?: () => void;
   onArrowUpEmpty?: () => void;
   placeholder: string;
   compact?: boolean;
@@ -283,6 +285,7 @@ const ComposerBox: React.FC<ComposerBoxProps> = ({
   onCaptureScreen,
   onOpenMcpModal,
   onOpenProjectsModal,
+  onOpenProvidersModal,
   onArrowUpEmpty,
   placeholder,
   compact,
@@ -955,82 +958,121 @@ const ComposerBox: React.FC<ComposerBoxProps> = ({
           )}
           {/* Model Picker Dropdown */}
           <div className="relative">
-            <button
-              type="button"
-              disabled={isStreaming}
-              onClick={() => {
-                if (!isStreaming) setShowModelMenu((v) => !v);
-              }}
-              aria-label="Select model"
-              title={
-                isStreaming
-                  ? 'Model dikunci selama proses berjalan di sesi ini'
-                  : 'Select model'
-              }
-              className="flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium text-claude-textSecondary transition hover:bg-claude-surfaceHover hover:text-claude-text disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent disabled:hover:text-claude-textSecondary"
-            >
-              <span className="max-w-[155px] truncate">{currentModelObj.label}</span>
-              <ChevronDown className="h-3.5 w-3.5 shrink-0 text-claude-textMuted" />
-            </button>
-
-            {showModelMenu && (
+            {models.length === 0 ? (
+              <button
+                type="button"
+                onClick={() => onOpenProvidersModal?.()}
+                aria-label="Connect provider"
+                className="flex h-7 items-center gap-1.5 rounded-lg border border-claude-accent/40 bg-claude-accentSoft px-2.5 text-xs font-medium text-claude-accent transition hover:opacity-90"
+              >
+                <Sparkles className="h-3 w-3" />
+                <span>+ Connect Provider</span>
+              </button>
+            ) : (
               <>
-                <div className="fixed inset-0 z-40" onClick={() => setShowModelMenu(false)} />
-                <div
-                  className={`absolute right-0 z-50 w-80 overflow-hidden rounded-xl border border-claude-borderStrong bg-claude-sidebar shadow-2xl ${
-                    compact ? 'top-full mt-2' : 'bottom-full mb-2'
-                  }`}
+                <button
+                  type="button"
+                  disabled={isStreaming}
+                  onClick={() => {
+                    if (!isStreaming) setShowModelMenu((v) => !v);
+                  }}
+                  aria-label="Select model"
+                  title={
+                    isStreaming
+                      ? 'Model dikunci selama proses berjalan di sesi ini'
+                      : 'Select model'
+                  }
+                  className="flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium text-claude-textSecondary transition hover:bg-claude-surfaceHover hover:text-claude-text disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent disabled:hover:text-claude-textSecondary"
                 >
-                  <div className="border-b border-claude-border p-2">
-                    <div className="relative">
-                      <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-claude-textMuted" />
-                      <input
-                        autoFocus
-                        type="text"
-                        value={modelQuery}
-                        onChange={(e) => setModelQuery(e.target.value)}
-                        placeholder="Search models..."
-                        className="w-full rounded-lg border border-claude-border bg-claude-input py-1.5 pl-8 pr-2.5 text-xs text-claude-text placeholder:text-claude-textMuted focus:border-claude-accent focus:outline-none"
-                      />
-                    </div>
-                  </div>
-                  <div className="max-h-72 overflow-y-auto p-1.5">
-                    {filteredModels.length === 0 ? (
-                      <div className="px-3 py-4 text-center text-xs text-claude-textMuted">
-                        No matching models
+                  <span className="max-w-[155px] truncate">{currentModelObj.label}</span>
+                  <ChevronDown className="h-3.5 w-3.5 shrink-0 text-claude-textMuted" />
+                </button>
+
+                {showModelMenu && (
+                  <>
+                    <div className="fixed inset-0 z-40" onClick={() => setShowModelMenu(false)} />
+                    <div
+                      className={`absolute right-0 z-50 w-80 overflow-hidden rounded-xl border border-claude-borderStrong bg-claude-sidebar shadow-2xl ${
+                        compact ? 'top-full mt-2' : 'bottom-full mb-2'
+                      }`}
+                    >
+                      <div className="border-b border-claude-border p-2">
+                        <div className="relative">
+                          <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-claude-textMuted" />
+                          <input
+                            autoFocus
+                            type="text"
+                            value={modelQuery}
+                            onChange={(e) => setModelQuery(e.target.value)}
+                            placeholder="Search models..."
+                            className="w-full rounded-lg border border-claude-border bg-claude-input py-1.5 pl-8 pr-2.5 text-xs text-claude-text placeholder:text-claude-textMuted focus:border-claude-accent focus:outline-none"
+                          />
+                        </div>
                       </div>
-                    ) : (
-                      filteredModels.map((m) => (
-                        <button
-                          key={m.id}
-                          type="button"
-                          onClick={() => {
-                            onSelectModel(m.id);
-                            setShowModelMenu(false);
-                            setModelQuery('');
-                          }}
-                          className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs transition ${
-                            m.id === selectedModel
-                              ? 'bg-claude-accentSoft font-medium text-claude-accent'
-                              : 'text-claude-textSecondary hover:bg-claude-surfaceHover hover:text-claude-text'
-                          }`}
-                        >
-                          <div className="min-w-0 flex-1">
-                            <div className="truncate">{m.label}</div>
-                            <div className="truncate font-mono text-[10px] text-claude-textMuted">
-                              {m.id}
-                            </div>
+                      <div className="max-h-72 overflow-y-auto p-1.5">
+                        {filteredModels.length === 0 ? (
+                          <div className="px-3 py-4 text-center text-xs text-claude-textMuted">
+                            No matching models
                           </div>
-                          {m.isFree && (
-                            <span className="shrink-0 rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-400">
-                              FREE
-                            </span>
-                          )}
-                        </button>
-                      ))
-                    )}
-                  </div>
-                </div>
+                        ) : (
+                          filteredModels.map((m) => (
+                            <button
+                              key={m.id}
+                              type="button"
+                              onClick={() => {
+                                onSelectModel(m.id);
+                                setShowModelMenu(false);
+                                setModelQuery('');
+                              }}
+                              className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs transition ${
+                                m.id === selectedModel
+                                  ? 'bg-claude-accentSoft font-medium text-claude-accent'
+                                  : 'text-claude-textSecondary hover:bg-claude-surfaceHover hover:text-claude-text'
+                              }`}
+                            >
+                              <div className="min-w-0 flex-1">
+                                <div className="truncate">{m.label}</div>
+                                <div className="flex items-center gap-1.5 truncate font-mono text-[10px] text-claude-textMuted">
+                                  <span>{m.id}</span>
+                                  {m.providerName && (
+                                    <span className="font-sans opacity-75">• {m.providerName}</span>
+                                  )}
+                                </div>
+                              </div>
+                              <div className="flex shrink-0 items-center gap-1">
+                                {m.supportsImageGen && (
+                                  <span className="rounded bg-claude-accentSoft px-1.5 py-0.5 text-[9px] font-medium text-claude-accent">
+                                    IMG
+                                  </span>
+                                )}
+                                {m.isFree && (
+                                  <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-400">
+                                    FREE
+                                  </span>
+                                )}
+                              </div>
+                            </button>
+                          ))
+                        )}
+                      </div>
+                      {onOpenProvidersModal && (
+                        <div className="border-t border-claude-border p-1.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setShowModelMenu(false);
+                              setModelQuery('');
+                              onOpenProvidersModal();
+                            }}
+                            className="flex w-full items-center justify-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11px] font-medium text-claude-accent transition hover:bg-claude-accentSoft"
+                          >
+                            + Add / Manage Providers &amp; Models...
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  </>
+                )}
               </>
             )}
           </div>
@@ -1068,8 +1110,9 @@ const ComposerBox: React.FC<ComposerBoxProps> = ({
             <button
               type="button"
               onClick={onSend}
-              disabled={!input.trim() && attachments.length === 0}
+              disabled={models.length === 0 || (!input.trim() && attachments.length === 0)}
               aria-label="Send message"
+              title={models.length === 0 ? 'Hubungkan provider AI terlebih dahulu' : 'Send message'}
               className="agy-press og-brand-gradient flex h-8 w-8 items-center justify-center rounded-full text-white shadow-sm transition hover:opacity-95 disabled:cursor-not-allowed disabled:opacity-35"
             >
               <ArrowUp className="h-4 w-4" />
@@ -1135,6 +1178,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   onToolDecision,
   onOpenMcpModal,
   onOpenProjectsModal,
+  onOpenProvidersModal,
 }) => {
   const [input, setInput] = useState('');
   const [attachments, setAttachments] = useState<AttachmentItem[]>([]);
@@ -1304,13 +1348,18 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     return 'Good evening';
   }, []);
 
-  const currentModelObj = models.find((m) => m.id === selectedModel) || {
-    id: selectedModel,
-    label: selectedModel.replace('opencode-go/', ''),
-    provider: 'opencode-go',
-  };
+  const currentModelObj = models.find((m) => m.id === selectedModel) ||
+    models[0] || {
+      id: '',
+      label: 'Connect Provider',
+      provider: '',
+    };
 
   const handleSubmit = () => {
+    if (models.length === 0) {
+      onOpenProvidersModal?.();
+      return;
+    }
     if ((!input.trim() && attachments.length === 0) || isStreaming) return;
     onSendMessage(input.trim(), attachments);
     setInput('');
@@ -1468,6 +1517,26 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
             </div>
           )}
 
+          {models.length === 0 && (
+            <div className="mt-5 flex w-full items-center justify-between gap-3 rounded-2xl border border-claude-accent/35 bg-claude-accentSoft/60 px-4 py-3 text-xs">
+              <div className="min-w-0">
+                <div className="font-semibold text-claude-text">
+                  Belum ada AI Provider yang terhubung
+                </div>
+                <div className="mt-0.5 text-[11px] text-claude-textSecondary">
+                  Install &amp; Sign In OpenCode CLI (OAuth) atau hubungkan API Key / Server Lokal untuk mulai chat.
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => onOpenProvidersModal?.()}
+                className="shrink-0 rounded-xl bg-claude-accent px-3.5 py-2 text-xs font-medium text-white transition hover:bg-claude-accentHover"
+              >
+                Setup Provider →
+              </button>
+            </div>
+          )}
+
           <div className="mt-7 w-full">
             <ComposerBox
               input={input}
@@ -1514,7 +1583,12 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
               onCaptureScreen={handleCaptureScreen}
               onOpenMcpModal={onOpenMcpModal}
               onOpenProjectsModal={onOpenProjectsModal}
-              placeholder="How can I help you today?"
+              onOpenProvidersModal={onOpenProvidersModal}
+              placeholder={
+                models.length === 0
+                  ? 'Hubungkan AI Provider terlebih dahulu untuk mulai chat...'
+                  : 'How can I help you today?'
+              }
               compact
             />
           </div>
@@ -1890,13 +1964,18 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
             onCaptureScreen={handleCaptureScreen}
             onOpenMcpModal={onOpenMcpModal}
             onOpenProjectsModal={onOpenProjectsModal}
+            onOpenProvidersModal={onOpenProvidersModal}
             onArrowUpEmpty={() => {
               if (lastUserMsg) {
                 setEditingMsgId(lastUserMsg.id);
                 setEditDraft(lastUserMsg.content);
               }
             }}
-            placeholder={`Reply to ${currentModelObj.label}...`}
+            placeholder={
+              models.length === 0
+                ? 'Hubungkan AI Provider terlebih dahulu...'
+                : `Reply to ${currentModelObj.label}...`
+            }
           />
         </div>
       </div>

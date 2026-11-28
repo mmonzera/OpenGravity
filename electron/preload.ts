@@ -17,9 +17,15 @@ contextBridge.exposeInMainWorld('openGravity', {
   stateMigrationInfo: () => ipcRenderer.invoke('state:migration-info'),
   stateRollbackMigration: () => ipcRenderer.invoke('state:rollback-migration'),
 
-  // OpenCode Go Bridge & Chat Streaming
+  // OpenCode Go Bridge & Providers Hub
   checkOpencodeHealth: () => ipcRenderer.invoke('opencode:health'),
   listModels: () => ipcRenderer.invoke('opencode:list-models'),
+  providerOpencodeStatus: (includeModels?: boolean) =>
+    ipcRenderer.invoke('provider:opencode-status', Boolean(includeModels)),
+  providerOpencodeInstall: () => ipcRenderer.invoke('provider:opencode-install'),
+  providerOpencodeLogin: () => ipcRenderer.invoke('provider:opencode-login'),
+  providerOpencodeLogout: () => ipcRenderer.invoke('provider:opencode-logout'),
+  providerFetchModels: (provider: any) => ipcRenderer.invoke('provider:fetch-models', provider),
   sendMessage: (payload: any) => ipcRenderer.invoke('chat:send', payload),
   cancelChat: (conversationId: string) => ipcRenderer.invoke('chat:cancel', conversationId),
   chatGenerateTitle: (payload: {

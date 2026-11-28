@@ -381,9 +381,18 @@ function registerIpcHandlers() {
   ipcMain.handle('state:migration-info', () => storage.getMigrationInfo());
   ipcMain.handle('state:rollback-migration', () => storage.rollbackToLegacyJson());
 
-  // OpenCode Go Bridge
+  // OpenCode Go Bridge & Providers Hub
   ipcMain.handle('opencode:health', () => bridge.checkOpencodeHealth());
   ipcMain.handle('opencode:list-models', () => bridge.listModels());
+  ipcMain.handle('provider:opencode-status', (_, includeModels = false) =>
+    bridge.getOpencodeDetailedStatus(Boolean(includeModels))
+  );
+  ipcMain.handle('provider:opencode-install', () => bridge.installOpencodeCli());
+  ipcMain.handle('provider:opencode-login', () => bridge.launchOpencodeOAuth('login'));
+  ipcMain.handle('provider:opencode-logout', () => bridge.launchOpencodeOAuth('logout'));
+  ipcMain.handle('provider:fetch-models', (_, provider) =>
+    bridge.testAndFetchProviderModels(provider)
+  );
   ipcMain.handle('chat:send', (_, payload) => {
     bridge.streamChat(payload, (event) => {
       mainWindow?.webContents.send('chat:stream-event', event);

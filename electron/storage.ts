@@ -80,7 +80,7 @@ export const DEFAULT_SETTINGS = {
   opencodeBinaryPath: DEFAULT_OPENCODE_BIN,
   opencodeServerUrl: '',
   useOpencodeCliPrimary: true,
-  defaultModel: 'opencode-go/gemini-4-argon',
+  defaultModel: '',
   defaultAgentMode: 'harness-ask',
   defaultStyleId: 'normal',
   defaultThinking: 'med',
@@ -104,50 +104,8 @@ export const DEFAULT_SETTINGS = {
   braveApiKey: '',
   tavilyApiKey: '',
   approvedWebDomains: [] as string[],
-  providers: {
-    'opencode-go': {
-      id: 'opencode-go',
-      name: 'OpenCode Go',
-      apiKey: '',
-      baseUrl: 'https://opencode.ai/zen/v1',
-      enabled: true,
-    },
-    anthropic: {
-      id: 'anthropic',
-      name: 'Anthropic',
-      apiKey: '',
-      baseUrl: 'https://api.anthropic.com/v1',
-      enabled: true,
-    },
-    openai: {
-      id: 'openai',
-      name: 'OpenAI',
-      apiKey: '',
-      baseUrl: 'https://api.openai.com/v1',
-      enabled: true,
-    },
-    gemini: {
-      id: 'gemini',
-      name: 'Google Gemini',
-      apiKey: '',
-      baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
-      enabled: true,
-    },
-    openrouter: {
-      id: 'openrouter',
-      name: 'OpenRouter',
-      apiKey: '',
-      baseUrl: 'https://openrouter.ai/api/v1',
-      enabled: true,
-    },
-    ollama: {
-      id: 'ollama',
-      name: 'Ollama (Local)',
-      apiKey: 'ollama',
-      baseUrl: 'http://127.0.0.1:11434/v1',
-      enabled: true,
-    },
-  },
+  providersV2Migrated: true,
+  providers: {} as Record<string, any>,
 };
 
 function resolveElectronUserDataDir(): string {
@@ -493,16 +451,113 @@ export class StorageManager {
     return this.state;
   }
 
+  private legacyDefaultModelsFor(id: string) {
+    if (id === 'gemini') {
+      return [
+        { id: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro', enabled: true, supportsThinking: true, supportsVision: true, contextWindow: 200000 },
+        { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash', enabled: true, supportsThinking: true, supportsVision: true, contextWindow: 200000 },
+        { id: 'gemini-2.5-flash-image', label: 'Gemini 2.5 Flash Image · Nano Banana', enabled: true, supportsThinking: false, supportsVision: true, supportsImageGen: true, contextWindow: 128000 },
+      ];
+    }
+    if (id === 'openai') {
+      return [
+        { id: 'gpt-4.1', label: 'GPT-4.1', enabled: true, supportsVision: true, contextWindow: 128000 },
+        { id: 'gpt-4.1-mini', label: 'GPT-4.1 Mini', enabled: true, supportsVision: true, contextWindow: 128000 },
+      ];
+    }
+    if (id === 'anthropic') {
+      return [
+        { id: 'claude-sonnet-4-5', label: 'Claude Sonnet 4.5', enabled: true, supportsThinking: true, supportsVision: true, contextWindow: 200000 },
+      ];
+    }
+    if (id === 'openrouter') {
+      return [
+        { id: 'anthropic/claude-sonnet-4.5', label: 'Claude Sonnet 4.5', enabled: true, supportsThinking: true, supportsVision: true, contextWindow: 200000 },
+      ];
+    }
+    if (id === 'opencode-go') {
+      return DEFAULT_OPENCODE_GO_MODELS.map((m) => ({
+        id: m.id.replace(/^opencode-go\//, ''),
+        label: m.label,
+        enabled: true,
+        supportsThinking: Boolean((m as any).supportsThinking),
+        supportsVision: Boolean((m as any).supportsVision),
+        isFree: Boolean((m as any).isFree),
+        contextWindow: m.contextWindow || 128000,
+      }));
+    }
+    return [];
+  }
+
   private mergeSettings(saved: any) {
     const base = JSON.parse(JSON.stringify(DEFAULT_SETTINGS));
     if (!saved) return base;
-    const mergedProviders = { ...base.providers, ...(saved.providers || {}) };
+
+    if (!saved.providersV2Migrated) {
+      const migratedProviders: Record<string, any> = {};
+      const oldProviders = saved.providers || {};
+      for (const [id, raw] of Object.entries(oldProviders)) {
+        const p = raw as any;
+        const key = typeof p?.apiKey === 'string' ? p.apiKey.trim() : '';
+        // Drop unconfigured legacy providers & dummy ollama key on v2 migration; retain real configured API keys
+        if (!key || (id === 'ollama' && key === 'ollama')) continue;
+        const protocol =
+          id === 'anthropic'
+            ? 'anthropic'
+            : id === 'gemini'
+            ? 'gemini-openai'
+            : id === 'opencode-go'
+            ? 'opencode-cli'
+            : 'openai-compat';
+        let baseUrl = String(p?.baseUrl || '').trim();
+        if (id === 'gemini' && baseUrl === 'https://generativelanguage.googleapis.com/v1beta') {
+          baseUrl = 'https://generativelanguage.googleapis.com/v1beta/openai';
+        }
+        migratedProviders[id] = {
+          id,
+          templateId: id,
+          name: p?.name || id,
+          authType: 'api-key',
+          protocol,
+          apiKey: key,
+          baseUrl,
+          enabled: p?.enabled !== false,
+          connectedAt: Date.now(),
+          models:
+            Array.isArray(p?.models) && p.models.length > 0
+              ? p.models
+              : this.legacyDefaultModelsFor(id),
+        };
+      }
+
+      let nextDefaultModel = String(saved.defaultModel || '');
+      const defaultProv = nextDefaultModel.split('/')[0];
+      if (!defaultProv || !migratedProviders[defaultProv]) {
+        const firstId = Object.keys(migratedProviders)[0];
+        const firstModel = firstId ? migratedProviders[firstId]?.models?.find((m: any) => m.enabled !== false) : null;
+        nextDefaultModel = firstId && firstModel ? `${firstId}/${firstModel.id}` : '';
+      }
+
+      return {
+        ...base,
+        ...saved,
+        defaultModel: nextDefaultModel,
+        providersV2Migrated: true,
+        providers: migratedProviders,
+      };
+    }
+
+    const mergedProviders =
+      saved.providers && typeof saved.providers === 'object'
+        ? JSON.parse(JSON.stringify(saved.providers))
+        : {};
     if (mergedProviders.gemini?.baseUrl === 'https://generativelanguage.googleapis.com/v1beta') {
       mergedProviders.gemini.baseUrl = 'https://generativelanguage.googleapis.com/v1beta/openai';
     }
     return {
       ...base,
       ...saved,
+      providersV2Migrated: true,
       providers: mergedProviders,
     };
   }
@@ -530,9 +585,13 @@ export class StorageManager {
 
   private loadFromDb(): StoredState {
     const settingsRow = this.get(`SELECT data_json FROM settings WHERE id = 1`);
-    const settings = settingsRow
-      ? this.mergeSettings(JSON.parse(settingsRow.data_json))
+    const parsedSettings = settingsRow ? JSON.parse(settingsRow.data_json) : null;
+    const settings = parsedSettings
+      ? this.mergeSettings(parsedSettings)
       : JSON.parse(JSON.stringify(DEFAULT_SETTINGS));
+    if (parsedSettings && !parsedSettings.providersV2Migrated) {
+      this.persistSettingsInTx(settings);
+    }
 
     const projectRows = this.all(`SELECT * FROM projects ORDER BY updated_at DESC`);
     const projects = projectRows.map((r) => ({
@@ -703,10 +762,11 @@ export class StorageManager {
     this.state.settings = this.mergeSettings({
       ...this.state.settings,
       ...partial,
-      providers: {
-        ...this.state.settings.providers,
-        ...(partial.providers || {}),
-      },
+      providersV2Migrated: true,
+      providers:
+        partial.providers !== undefined
+          ? partial.providers
+          : this.state.settings.providers,
     });
     this.persistSettingsInTx(this.state.settings);
     return this.state.settings;

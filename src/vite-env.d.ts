@@ -12,6 +12,11 @@ export interface OpenGravityAPI {
   stateRollbackMigration: () => Promise<any>;
   checkOpencodeHealth: () => Promise<{ available: boolean; version: string; binaryPath: string }>;
   listModels: () => Promise<any[]>;
+  providerOpencodeStatus: (includeModels?: boolean) => Promise<any>;
+  providerOpencodeInstall: () => Promise<{ ok: boolean; output: string; status: any }>;
+  providerOpencodeLogin: () => Promise<{ ok: boolean; message?: string }>;
+  providerOpencodeLogout: () => Promise<{ ok: boolean; message?: string }>;
+  providerFetchModels: (provider: any) => Promise<{ ok: boolean; message: string; models: any[] }>;
   sendMessage: (payload: any) => Promise<{ started: boolean }>;
   cancelChat: (conversationId: string) => Promise<boolean>;
   chatGenerateTitle: (payload: {
