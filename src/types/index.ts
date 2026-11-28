@@ -271,6 +271,7 @@ export interface UpdateState {
   releaseUrl?: string;
   assetName?: string;
   downloadUrl?: string;
+  apiAssetUrl?: string;
   downloadedFilePath?: string;
   percent?: number;
   transferredBytes?: number;

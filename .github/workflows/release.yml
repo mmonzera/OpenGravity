@@ -10,7 +10,18 @@ permissions:
   contents: write
 
 jobs:
+  prepare-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ensure single GitHub Release exists for tag
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release view "${{ github.ref_name }}" --repo "${{ github.repository }}" >/dev/null 2>&1 || \
+            gh release create "${{ github.ref_name }}" --repo "${{ github.repository }}" --title "OpenGravity ${{ github.ref_name }}" --generate-notes
+
   build-windows:
+    needs: prepare-release
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -27,6 +38,7 @@ jobs:
         run: npx electron-builder --win --x64 --publish always
 
   build-macos:
+    needs: prepare-release
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4

@@ -24,6 +24,7 @@ export interface UpdateState {
   releaseUrl?: string;
   assetName?: string;
   downloadUrl?: string;
+  apiAssetUrl?: string;
   downloadedFilePath?: string;
   percent?: number;
   transferredBytes?: number;
@@ -35,6 +36,7 @@ export interface UpdateState {
 
 export interface GitHubReleaseAsset {
   name: string;
+  url?: string;
   browser_download_url: string;
   size?: number;
 }
@@ -273,6 +275,7 @@ export class UpdaterService {
           releaseUrl: rel.html_url,
           assetName: matched.name,
           downloadUrl: matched.browser_download_url,
+          apiAssetUrl: matched.url,
           totalBytes: matched.size,
           checkedAt: Date.now(),
           error: undefined,
@@ -349,9 +352,17 @@ export class UpdaterService {
     });
 
     try {
-      const res = await fetch(this.state.downloadUrl, {
+      let res = await fetch(this.state.downloadUrl, {
         headers: { 'User-Agent': `OpenGravity/${this.state.currentVersion}` },
       });
+      if (!res.ok && this.state.apiAssetUrl) {
+        res = await fetch(this.state.apiAssetUrl, {
+          headers: {
+            Accept: 'application/octet-stream',
+            'User-Agent': `OpenGravity/${this.state.currentVersion}`,
+          },
+        });
+      }
       if (!res.ok) throw new Error(`Download failed (HTTP ${res.status})`);
       const total = Number(res.headers.get('content-length')) || this.state.totalBytes || 0;
       const reader = res.body?.getReader();
