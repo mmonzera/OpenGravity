@@ -34,8 +34,9 @@ export function extractArtifactsFromText(
     /<antArtifact\s+([^>]*)>([\s\S]*?)(?:<\/antArtifact>|$)/gi;
 
   let index = 0;
-  cleanMarkdown = cleanMarkdown.replace(antRegex, (_, attrStr: string, body: string) => {
+  cleanMarkdown = cleanMarkdown.replace(antRegex, (fullMatch: string, attrStr: string, body: string) => {
     index += 1;
+    const isClosed = /<\/antArtifact>\s*$/i.test(fullMatch);
     const idMatch = attrStr.match(/identifier=["']([^"']+)["']/i);
     const titleMatch = attrStr.match(/title=["']([^"']+)["']/i);
     const typeMatch = attrStr.match(/type=["']([^"']+)["']/i);
@@ -45,6 +46,8 @@ export function extractArtifactsFromText(
     const title = titleMatch?.[1] || `Artifact ${index}`;
     const rawType = typeMatch?.[1] || langMatch?.[1] || 'text/html';
     const mapped = mapMimeToArtifactType(rawType);
+    const trimmedBody = body.trim();
+    const lineCount = trimmedBody ? trimmedBody.split(/\r?\n/).length : 0;
 
     const prevVersionCount = existingArtifacts.filter(
       (a) => a.title === title || a.id.startsWith(identifier)
@@ -55,13 +58,15 @@ export function extractArtifactsFromText(
       title,
       type: mapped.type,
       language: langMatch?.[1] || mapped.language,
-      content: body.trim(),
+      content: trimmedBody,
       version: prevVersionCount + 1,
       createdAt: Date.now(),
       messageId,
+      isStreaming: !isClosed,
+      lineCount,
     };
     artifacts.push(art);
-    return `\n\n:::artifact[${art.id}|${art.title}|${art.type}]:::\n\n`;
+    return `\n\n:::artifact[${art.id}|${art.title}|${art.type}|${isClosed ? 'done' : 'streaming'}|${lineCount}]:::\n\n`;
   });
 
   // 2. Also detect large standalone fenced code blocks for html / svg / mermaid / jsx if no <antArtifact> was emitted
@@ -73,6 +78,8 @@ export function extractArtifactsFromText(
       }
       index += 1;
       const mapped = mapMimeToArtifactType(lang);
+      const trimmedCode = code.trim();
+      const lineCount = trimmedCode ? trimmedCode.split(/\r?\n/).length : 0;
       const title =
         lang === 'mermaid'
           ? 'Architecture Diagram'
@@ -87,13 +94,15 @@ export function extractArtifactsFromText(
         title,
         type: mapped.type,
         language: mapped.language,
-        content: code.trim(),
+        content: trimmedCode,
         version: 1,
         createdAt: Date.now(),
         messageId,
+        isStreaming: false,
+        lineCount,
       };
       artifacts.push(art);
-      return `${full}\n\n:::artifact[${art.id}|${art.title}|${art.type}]:::\n\n`;
+      return `${full}\n\n:::artifact[${art.id}|${art.title}|${art.type}|done|${lineCount}]:::\n\n`;
     });
   }
 

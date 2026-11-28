@@ -67,6 +67,8 @@ export interface ArtifactItem {
   version: number;
   createdAt: number;
   messageId?: string;
+  isStreaming?: boolean;
+  lineCount?: number;
 }
 
 export interface AttachmentItem {

@@ -3,7 +3,6 @@ import {
   ArrowDown,
   ArrowUp,
   ArrowUpRight,
-  Brain,
   ChevronDown,
   Coffee,
   Code2,
@@ -31,6 +30,7 @@ import {
   ArtifactItem,
   AttachmentItem,
   ChatMessage,
+  CoworkTaskItem,
   McpServerConfig,
   ModelOption,
   Project,
@@ -38,11 +38,16 @@ import {
   StyleItem,
   ThinkingLevel,
 } from '../types';
-import { ToolCallCard } from './ToolCallCard';
+import { AgentActivityGroup } from './ToolCallCard';
 import { extractArtifactsFromText } from '../utils/artifactParser';
 import { getSiblingInfo } from '../utils/conversationTree';
+import { deriveLiveFocus } from '../utils/toolSummary';
 import { MessageActions } from './MessageActions';
-import { ThinkingIndicator } from './ThinkingIndicator';
+import {
+  AgentWorkingHeader,
+  InlineStepsCard,
+  ThinkingBlock,
+} from './ThinkingIndicator';
 import { SourcesPanel } from './SourcesPanel';
 import { PlusMenu, StylePicker, ThinkingControl, ToolsPopover } from './ComposerMenu';
 import { ComposerPopupItem, MentionSlashPopup } from './MentionSlashPopup';
@@ -88,6 +93,7 @@ interface ChatAreaProps {
   onToggleMcpServer: (name: string, disabled: boolean) => void;
   projects: Project[];
   activeProject?: Project;
+  activeTasks?: CoworkTaskItem[];
   isStreaming: boolean;
   isCompacting?: boolean;
   userName: string;
@@ -955,7 +961,7 @@ const ComposerBox: React.FC<ComposerBoxProps> = ({
             disabled={isTranscribing}
             onClick={toggleVoiceDictation}
             aria-label={isRecording ? 'Stop voice dictation' : 'Start voice dictation'}
-            className={`flex h-8 w-8 items-center justify-center rounded-full border transition ${
+            className={`agy-press flex h-8 w-8 items-center justify-center rounded-full border transition ${
               isRecording
                 ? 'animate-pulse border-red-400 bg-red-500/20 text-red-400'
                 : 'border-claude-border text-claude-textMuted hover:bg-claude-surfaceHover hover:text-claude-text'
@@ -969,7 +975,7 @@ const ComposerBox: React.FC<ComposerBoxProps> = ({
               type="button"
               onClick={onStop}
               aria-label="Stop generation"
-              className="flex h-8 w-8 items-center justify-center rounded-full bg-claude-accent text-white transition hover:bg-claude-accentHover"
+              className="agy-press flex h-8 w-8 items-center justify-center rounded-full bg-claude-accent text-white transition hover:bg-claude-accentHover"
             >
               <Square className="h-3 w-3 fill-current" />
             </button>
@@ -979,7 +985,7 @@ const ComposerBox: React.FC<ComposerBoxProps> = ({
               onClick={onSend}
               disabled={!input.trim() && attachments.length === 0}
               aria-label="Send message"
-              className="flex h-8 w-8 items-center justify-center rounded-full bg-claude-accent text-white transition hover:bg-claude-accentHover disabled:cursor-not-allowed disabled:opacity-40"
+              className="agy-press flex h-8 w-8 items-center justify-center rounded-full bg-claude-accent text-white transition hover:bg-claude-accentHover disabled:cursor-not-allowed disabled:opacity-40"
             >
               <ArrowUp className="h-4 w-4" />
             </button>
@@ -1015,6 +1021,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   onToggleMcpServer,
   projects,
   activeProject,
+  activeTasks,
   isStreaming,
   isCompacting,
   userName,
@@ -1166,33 +1173,79 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   const renderMarkdownWithArtifactCards = (
     cleanMd: string,
     msgArtifacts: ArtifactItem[],
-    citations?: ChatMessage['citations']
+    citations?: ChatMessage['citations'],
+    msgStreaming?: boolean
   ) => {
     const segments = cleanMd.split(/(:::artifact\[[^\]]+\]:::)/g);
+    let lastMarkdownIdx = -1;
+    segments.forEach((seg, idx) => {
+      if (!/^:::artifact\[/.test(seg) && seg.trim()) lastMarkdownIdx = idx;
+    });
+
     return segments.map((seg, idx) => {
-      const match = seg.match(/^:::artifact\[([^|]+)\|([^|]+)\|([^\]]+)\]:::$/);
+      const match = seg.match(
+        /^:::artifact\[([^|]+)\|([^|]+)\|([^|\]]+)(?:\|([^|]+)\|([^\]]+))?\]:::$/
+      );
       if (match) {
-        const [, id, title, type] = match;
+        const [, id, title, type, stateTag, linesRaw] = match;
         const art = msgArtifacts.find((a) => a.id === id);
+        const isArtStreaming = Boolean(msgStreaming && (stateTag === 'streaming' || art?.isStreaming));
+        const lineCount = linesRaw ? Number(linesRaw) : art?.lineCount;
+        const tailLines =
+          isArtStreaming && art?.content
+            ? art.content.split(/\r?\n/).slice(-3).join('\n')
+            : '';
+
         return (
           <button
             key={`${id}-${idx}`}
             type="button"
             onClick={() => onOpenArtifact(id)}
-            className="my-2.5 flex w-full max-w-md items-center justify-between gap-3 rounded-xl border border-claude-border bg-claude-surface px-3.5 py-2.5 text-left transition hover:border-claude-accent/60 hover:bg-claude-surfaceHover"
+            className={`agy-press my-2.5 flex w-full max-w-md flex-col gap-2 rounded-xl border px-3.5 py-2.5 text-left transition ${
+              isArtStreaming
+                ? 'agy-card-sweep border-claude-accent/45 bg-claude-surface'
+                : 'border-claude-border bg-claude-surface hover:border-claude-accent/60 hover:bg-claude-surfaceHover'
+            }`}
           >
-            <div className="flex min-w-0 items-center gap-3">
-              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-claude-accentSoft text-claude-accent">
-                <Layers className="h-4 w-4" />
-              </div>
-              <div className="min-w-0">
-                <div className="truncate text-sm font-medium text-claude-text">{title}</div>
-                <div className="text-[11px] text-claude-textMuted">
-                  Click to open • {type.toUpperCase()} {art ? `v${art.version}` : ''}
+            <div className="flex w-full items-center justify-between gap-3">
+              <div className="flex min-w-0 items-center gap-3">
+                <div
+                  className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-claude-accentSoft text-claude-accent ${
+                    isArtStreaming ? 'agy-orbit-ring' : ''
+                  }`}
+                >
+                  <Layers className="h-4 w-4" />
+                </div>
+                <div className="min-w-0">
+                  <div
+                    className={`truncate text-sm font-medium ${
+                      isArtStreaming ? 'agy-shimmer-text' : 'text-claude-text'
+                    }`}
+                  >
+                    {isArtStreaming ? `Drafting ${title}...` : title}
+                  </div>
+                  <div className="flex items-center gap-1.5 text-[11px] text-claude-textMuted">
+                    <span>{isArtStreaming ? 'Streaming' : 'Click to open'}</span>
+                    <span>•</span>
+                    <span>{type.toUpperCase()}</span>
+                    {art && <span>v{art.version}</span>}
+                    {lineCount ? (
+                      <>
+                        <span>•</span>
+                        <span className="font-mono tabular-nums">{lineCount} lines</span>
+                      </>
+                    ) : null}
+                  </div>
                 </div>
               </div>
+              <ArrowUpRight className="h-4 w-4 shrink-0 text-claude-textMuted" />
             </div>
-            <ArrowUpRight className="h-4 w-4 shrink-0 text-claude-textMuted" />
+
+            {isArtStreaming && tailLines && (
+              <pre className="w-full overflow-hidden rounded-lg border border-claude-border bg-claude-code/80 px-2.5 py-1.5 font-mono text-[10px] leading-relaxed text-claude-textMuted">
+                {tailLines}
+              </pre>
+            )}
           </button>
         );
       }
@@ -1205,6 +1258,14 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
           if (!found) return full;
           return `<a class="citation-chip" href="${found.url}" target="_blank" rel="noreferrer" title="${found.title}">${numStr}</a>`;
         });
+      }
+      if (msgStreaming && idx === lastMarkdownIdx) {
+        const caret = '<span class="agy-streaming-caret" aria-hidden="true"></span>';
+        if (/<\/(?:p|li|td|h[1-6]|blockquote)>\s*$/i.test(html)) {
+          html = html.replace(/(<\/(?:p|li|td|h[1-6]|blockquote)>\s*)$/i, `${caret}$1`);
+        } else {
+          html += caret;
+        }
       }
       return (
         <div
@@ -1329,8 +1390,28 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     );
   }
 
-  const lastAssistantId = [...threadMessages].reverse().find((m) => m.role === 'assistant')?.id;
+  const lastAssistantEntry = [...parsedMessages.mapped]
+    .reverse()
+    .find((entry) => entry.msg.role === 'assistant');
+  const lastAssistantId = lastAssistantEntry?.msg.id;
+  const streamingMsgEntry = parsedMessages.mapped.find((entry) => entry.msg.isStreaming);
+  const streamingArtifactTitle =
+    streamingMsgEntry?.artifacts.find((a) => a.isStreaming)?.title || null;
+  const activeLiveFocus = streamingMsgEntry
+    ? deriveLiveFocus(streamingMsgEntry.msg, streamingArtifactTitle)
+    : null;
   const lastUserMsg = [...threadMessages].reverse().find((m) => m.role === 'user');
+
+  useEffect(() => {
+    if (!isStreaming) return;
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onStopStreaming();
+      }
+    };
+    window.addEventListener('keydown', onEsc);
+    return () => window.removeEventListener('keydown', onEsc);
+  }, [isStreaming, onStopStreaming]);
 
   return (
     <div className="relative flex min-w-0 min-h-0 flex-1 flex-col bg-claude-bg">
@@ -1442,31 +1523,51 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
               );
             }
 
+            const isLatestAssistant = msg.id === lastAssistantId;
+            const msgStreamingArtTitle =
+              artifacts.find((a) => a.isStreaming)?.title || null;
+
             return (
               <div key={msg.id} className="group min-w-0 space-y-2 overflow-hidden">
+                {msg.isStreaming && (
+                  <AgentWorkingHeader
+                    message={msg}
+                    streamingArtifactTitle={msgStreamingArtTitle}
+                  />
+                )}
+
+                {isLatestAssistant && activeTasks && activeTasks.length > 0 && (
+                  <InlineStepsCard
+                    tasks={activeTasks}
+                    isStreaming={Boolean(msg.isStreaming)}
+                  />
+                )}
+
                 {msg.thinking && (
-                  <ThinkingAccordion
+                  <ThinkingBlock
                     thinking={msg.thinking}
                     isStreaming={Boolean(msg.isStreaming)}
+                    hasContentYet={Boolean(msg.content.trim())}
                     durationMs={msg.thinkingDurationMs}
                   />
                 )}
 
                 {msg.toolCalls && msg.toolCalls.length > 0 && (
-                  <div className="space-y-1.5">
-                    {msg.toolCalls.map((tc) => (
-                      <ToolCallCard key={tc.id} toolCall={tc} onDecision={onToolDecision} />
-                    ))}
-                  </div>
+                  <AgentActivityGroup
+                    toolCalls={msg.toolCalls}
+                    isStreaming={Boolean(msg.isStreaming)}
+                    onDecision={onToolDecision}
+                  />
                 )}
 
                 <div className="min-w-0">
-                  {renderMarkdownWithArtifactCards(cleanMarkdown, artifacts, msg.citations)}
+                  {renderMarkdownWithArtifactCards(
+                    cleanMarkdown,
+                    artifacts,
+                    msg.citations,
+                    Boolean(msg.isStreaming)
+                  )}
                 </div>
-
-                {msg.isStreaming && !msg.content && !msg.thinking && (
-                  <ThinkingIndicator />
-                )}
 
                 {msg.citations && msg.citations.length > 0 && (
                   <SourcesPanel citations={msg.citations} />
@@ -1515,6 +1616,27 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
       {/* Bottom Floating Composer */}
       <div className="shrink-0 px-4 pb-4 pt-1 sm:px-6">
         <div className="mx-auto max-w-[760px]">
+          {isStreaming && activeLiveFocus && (
+            <div className="agy-step-enter mb-1.5 flex items-center justify-between px-2 text-[11px] text-claude-textMuted">
+              <div className="flex min-w-0 items-center gap-2">
+                <span className="relative flex h-2 w-2 shrink-0">
+                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-claude-accent opacity-75" />
+                  <span className="relative inline-flex h-2 w-2 rounded-full bg-claude-accent" />
+                </span>
+                <span className="truncate font-medium text-claude-textSecondary">
+                  {activeLiveFocus.text}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={onStopStreaming}
+                className="agy-press ml-2 shrink-0 rounded px-1.5 py-0.5 font-mono text-[10px] text-claude-textMuted hover:bg-claude-surfaceHover hover:text-claude-text"
+              >
+                Esc · Stop
+              </button>
+            </div>
+          )}
+
           <ComposerBox
             input={input}
             setInput={setInput}
@@ -1570,43 +1692,6 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
           />
         </div>
       </div>
-    </div>
-  );
-};
-
-const ThinkingAccordion: React.FC<{
-  thinking: string;
-  isStreaming: boolean;
-  durationMs?: number;
-}> = ({ thinking, isStreaming, durationMs }) => {
-  const [open, setOpen] = useState(false);
-  const secs = durationMs ? Math.max(1, Math.round(durationMs / 1000)) : null;
-
-  return (
-    <div className="my-1.5 overflow-hidden rounded-xl border border-claude-border bg-claude-surface/60">
-      <button
-        type="button"
-        onClick={() => setOpen((v) => !v)}
-        aria-label="Toggle thinking process"
-        className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-claude-textSecondary transition hover:bg-claude-surfaceHover"
-      >
-        <Brain className="h-3.5 w-3.5 shrink-0 text-claude-accent" />
-        <span className="font-medium">
-          {isStreaming
-            ? 'Thinking...'
-            : secs
-            ? `Thought for ${secs}s`
-            : 'Thought process'}
-        </span>
-        <ChevronDown
-          className={`ml-auto h-3.5 w-3.5 transition-transform ${open ? 'rotate-180' : ''}`}
-        />
-      </button>
-      {open && (
-        <div className="max-h-56 overflow-y-auto border-t border-claude-border bg-claude-code px-3 py-2 font-mono text-[11px] leading-relaxed text-claude-textMuted whitespace-pre-wrap">
-          {thinking}
-        </div>
-      )}
     </div>
   );
 };

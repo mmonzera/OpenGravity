@@ -1558,6 +1558,7 @@ const MainWorkspace: React.FC = () => {
             }}
             projects={projects}
             activeProject={activeProject}
+            activeTasks={activeConversation?.tasks}
             isStreaming={isStreaming}
             isCompacting={isCompacting}
             userName={settings?.userName || 'Katsumi'}
@@ -1680,6 +1681,7 @@ const MainWorkspace: React.FC = () => {
                 }}
                 projects={projects}
                 activeProject={activeProject}
+                activeTasks={secondaryConversation?.tasks}
                 isStreaming={isSecondaryStreaming}
                 userName={settings?.userName || 'Katsumi'}
                 voiceLanguage={settings?.voiceLanguage || 'id-ID'}
