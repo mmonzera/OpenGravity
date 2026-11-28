@@ -30,76 +30,115 @@ function makeChunk(type, data) {
   return Buffer.concat([lenBuf, typeBuf, data, crcBuf]);
 }
 
+function lerp(a, b, t) {
+  return a + (b - a) * Math.max(0, Math.min(1, t));
+}
+
+function samplePixel(u, v) {
+  const cornerRadius = 28 / 120;
+  const dxBox = Math.max(0, Math.abs(u - 0.5) - (0.5 - cornerRadius));
+  const dyBox = Math.max(0, Math.abs(v - 0.5) - (0.5 - cornerRadius));
+  const boxDist = Math.hypot(dxBox, dyBox) - cornerRadius;
+
+  if (boxDist > 0) {
+    return [0, 0, 0, 0];
+  }
+
+  // Deep field slate squircle #070B14 -> #0C1324 with subtle #1E293B border
+  const bgT = (u + v) * 0.5;
+  let r = lerp(7, 12, bgT);
+  let g = lerp(11, 19, bgT);
+  let b = lerp(20, 36, bgT);
+
+  if (boxDist > -(1.8 / 120)) {
+    r = lerp(r, 38, 0.85);
+    g = lerp(g, 48, 0.85);
+    b = lerp(b, 68, 0.85);
+  }
+
+  // Orbit Gap · Deep Field geometry scaled to 0.55 and optically centered vertically
+  const scale = 0.55 / 120;
+  const cx = 0.5;
+  const cy = 0.4725;
+  const ringR = 72 * scale;
+  const ringHalfW = 11 * scale;
+
+  const rdx = u - cx;
+  const rdy = v - cy;
+  const distFromCenter = Math.hypot(rdx, rdy);
+  const angle = Math.atan2(rdy, rdx); // radians in [-PI, PI], +Y downward
+  const inBottomGap = angle > Math.PI / 3 && angle < (2 * Math.PI) / 3;
+
+  if (!inBottomGap && Math.abs(distFromCenter - ringR) <= ringHalfW) {
+    const shadeT = (v - (cy - ringR)) / (2 * ringR);
+    r = lerp(244, 212, shadeT);
+    g = lerp(247, 221, shadeT);
+    b = lerp(254, 238, shadeT);
+  }
+
+  // Escaping gravity sphere with #7C5CFF -> #22D3EE diagonal gradient & subtle highlight
+  const sx = 0.5;
+  const sy = cy + 78 * scale;
+  const sr = 17 * scale;
+  const sdx = u - sx;
+  const sdy = v - sy;
+  if (sdx * sdx + sdy * sdy <= sr * sr) {
+    const lu = sdx / sr;
+    const lv = sdy / sr;
+    const gradT = ((lu + 1) * 0.5 + (1 - (lv + 1) * 0.5)) * 0.5;
+    r = lerp(124, 34, gradT);
+    g = lerp(92, 211, gradT);
+    b = lerp(255, 238, gradT);
+
+    // Subtle 3D specular highlight on upper-left of sphere
+    const hlDist = Math.hypot((lu + 0.34) / 0.36, (lv + 0.36) / 0.24);
+    if (hlDist < 1) {
+      const hl = (1 - hlDist) * 0.42;
+      r = lerp(r, 255, hl);
+      g = lerp(g, 255, hl);
+      b = lerp(b, 255, hl);
+    }
+  }
+
+  return [r, g, b, 255];
+}
+
 function renderRgbaIcon(size) {
   const rgba = Buffer.alloc(size * size * 4);
-  const half = size / 2;
-  const cornerRadius = size * 0.22;
+  const ss = size >= 256 ? 2 : 4;
+  const invSamples = 1 / (ss * ss);
 
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
+      let accR = 0;
+      let accG = 0;
+      let accB = 0;
+      let accA = 0;
+
+      for (let sy = 0; sy < ss; sy++) {
+        for (let sx = 0; sx < ss; sx++) {
+          const u = (x + (sx + 0.5) / ss) / size;
+          const v = (y + (sy + 0.5) / ss) / size;
+          const [pr, pg, pb, pa] = samplePixel(u, v);
+          if (pa > 0) {
+            const af = pa / 255;
+            accR += pr * af;
+            accG += pg * af;
+            accB += pb * af;
+            accA += pa;
+          }
+        }
+      }
+
       const idx = (y * size + x) * 4;
-      // Rounded square SDF
-      const dx = Math.max(0, Math.abs(x - half + 0.5) - (half - cornerRadius));
-      const dy = Math.max(0, Math.abs(y - half + 0.5) - (half - cornerRadius));
-      const dist = Math.hypot(dx, dy) - cornerRadius;
-
-      if (dist > 0.75) {
-        rgba[idx + 3] = 0;
-        continue;
+      const avgA = accA * invSamples;
+      if (avgA > 0.5) {
+        const aNorm = (avgA / 255) / invSamples;
+        rgba[idx] = Math.round(Math.min(255, (accR * invSamples) / (avgA / 255)));
+        rgba[idx + 1] = Math.round(Math.min(255, (accG * invSamples) / (avgA / 255)));
+        rgba[idx + 2] = Math.round(Math.min(255, (accB * invSamples) / (avgA / 255)));
+        rgba[idx + 3] = Math.round(Math.min(255, avgA));
       }
-
-      const edgeAlpha = dist > -0.75 ? Math.max(0, Math.min(1, (0.75 - dist) / 1.5)) : 1;
-
-      // Warm dark background #191918 -> subtle top highlight #242321
-      const grad = (y / size) * 10;
-      let r = Math.round(33 - grad * 0.6);
-      let g = Math.round(32 - grad * 0.6);
-      let b = Math.round(30 - grad * 0.6);
-
-      // Subtle warm border
-      if (dist > -size * 0.03) {
-        r = 65;
-        g = 58;
-        b = 52;
-      }
-
-      // Terracotta #D97757 8-ray starburst in center
-      const rx = (x - half + 0.5) / (size * 0.34);
-      const ry = (y - half + 0.5) / (size * 0.34);
-      const rad = Math.hypot(rx, ry);
-      const ang = Math.atan2(ry, rx);
-
-      // 8 rays (every 45 deg) + center hub
-      const rayWidth = 0.14;
-      let onStar = rad < 0.24;
-      for (let k = 0; k < 4; k++) {
-        const theta = (k * Math.PI) / 4;
-        const cos = Math.cos(theta);
-        const sin = Math.sin(theta);
-        const proj = Math.abs(rx * cos + ry * sin);
-        const perp = Math.abs(-rx * sin + ry * cos);
-        const maxLen = k % 2 === 0 ? 0.96 : 0.84;
-        if (proj < maxLen && perp < rayWidth * (1 - proj * 0.35)) {
-          onStar = true;
-        }
-      }
-
-      if (onStar) {
-        // #D97757 with slight center warmth
-        r = 217;
-        g = 119;
-        b = 87;
-        if (rad < 0.22) {
-          r = 235;
-          g = 136;
-          b = 102;
-        }
-      }
-
-      rgba[idx] = r;
-      rgba[idx + 1] = g;
-      rgba[idx + 2] = b;
-      rgba[idx + 3] = Math.round(255 * edgeAlpha);
     }
   }
   return rgba;
@@ -181,12 +220,19 @@ fs.mkdirSync(publicDir, { recursive: true });
 
 const png512 = encodePng(512, renderRgbaIcon(512));
 const png256 = encodePng(256, renderRgbaIcon(256));
+const png128 = encodePng(128, renderRgbaIcon(128));
 const png64 = encodePng(64, renderRgbaIcon(64));
+const png48 = encodePng(48, renderRgbaIcon(48));
 const png32 = encodePng(32, renderRgbaIcon(32));
+const png16 = encodePng(16, renderRgbaIcon(16));
+
 const ico = wrapPngInIco([
   { size: 256, png: png256 },
+  { size: 128, png: png128 },
   { size: 64, png: png64 },
+  { size: 48, png: png48 },
   { size: 32, png: png32 },
+  { size: 16, png: png16 },
 ]);
 const icns = wrapPngsInIcns([
   { type: 'ic08', png: png256 },
@@ -197,4 +243,4 @@ fs.writeFileSync(path.join(publicDir, 'icon.png'), png512);
 fs.writeFileSync(path.join(buildDir, 'icon.png'), png512);
 fs.writeFileSync(path.join(buildDir, 'icon.ico'), ico);
 fs.writeFileSync(path.join(buildDir, 'icon.icns'), icns);
-console.log('Generated public/icon.png (512x512), build/icon.png, build/icon.ico, and build/icon.icns');
+console.log('Generated Orbit Gap Deep Field icons in public/icon.png, build/icon.png, build/icon.ico, build/icon.icns');

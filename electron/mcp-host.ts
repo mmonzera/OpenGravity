@@ -113,9 +113,9 @@ const BUILTIN_1MCP_PRESETS: OneMcpPreset[] = [
   {
     id: 'playwright',
     name: 'playwright',
-    description: 'Headless/headed browser automation & web inspection.',
+    description: 'Headless browser automation & web inspection.',
     command: 'npx',
-    args: ['-y', '@playwright/mcp'],
+    args: ['-y', '@playwright/mcp', '--headless'],
     tags: ['browser', 'automation'],
   },
   {

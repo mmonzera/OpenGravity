@@ -2,6 +2,7 @@ import { spawn, ChildProcess } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
 import { killProcessTree } from './process-utils';
+import { getDefaultWorkspaceDir } from './platform-env';
 
 export interface HarnessToolResult {
   success: boolean;
@@ -297,7 +298,10 @@ export class HarnessEngine {
     inputPath: string | undefined,
     workspaceRoot: string
   ): { resolved: string; insideWorkspace: boolean } {
-    const root = workspaceRoot && fs.existsSync(workspaceRoot) ? path.resolve(workspaceRoot) : process.cwd();
+    const root =
+      workspaceRoot && fs.existsSync(workspaceRoot)
+        ? path.resolve(workspaceRoot)
+        : getDefaultWorkspaceDir();
     const resolved = !inputPath || inputPath === '.'
       ? root
       : path.isAbsolute(inputPath)
@@ -331,7 +335,10 @@ export class HarnessEngine {
     workspaceRoot: string,
     allowOutsideWorkspace = false
   ): Promise<HarnessToolResult> {
-    const root = workspaceRoot && fs.existsSync(workspaceRoot) ? path.resolve(workspaceRoot) : process.cwd();
+    const root =
+      workspaceRoot && fs.existsSync(workspaceRoot)
+        ? path.resolve(workspaceRoot)
+        : getDefaultWorkspaceDir();
 
     const checkPath = (rawPath: string | undefined): string => {
       const { resolved, insideWorkspace } = this.resolvePath(rawPath, root);

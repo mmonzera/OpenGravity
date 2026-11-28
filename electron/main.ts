@@ -40,6 +40,10 @@ let scheduler: SchedulerService;
 const isDev = process.env.NODE_ENV === 'development';
 const isSmokeTest = process.argv.includes('--smoke-test');
 
+if (process.platform === 'win32') {
+  app.setAppUserModelId('com.mmonzera.opengravity');
+}
+
 function loadAppWindow(win: BrowserWindow, hash = '') {
   if (isDev) {
     win.loadURL(`http://localhost:5173/${hash ? `#${hash}` : ''}`);
@@ -59,6 +63,8 @@ function getAppIconPath(): string | undefined {
 
 function createMainWindow() {
   const isMac = process.platform === 'darwin';
+  const iconPath = getAppIconPath();
+  const appIcon = iconPath ? nativeImage.createFromPath(iconPath) : undefined;
   mainWindow = new BrowserWindow({
     width: 1440,
     height: 920,
@@ -72,7 +78,7 @@ function createMainWindow() {
         }
       : {}),
     backgroundColor: '#262624',
-    icon: getAppIconPath(),
+    icon: appIcon,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,

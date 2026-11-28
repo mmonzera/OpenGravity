@@ -245,6 +245,10 @@ const MainWorkspace: React.FC = () => {
       unsubScheduler();
       unsubBrowserCmd();
       unsubTray();
+      if (idleMemoryTimerRef.current) {
+        window.clearTimeout(idleMemoryTimerRef.current);
+        idleMemoryTimerRef.current = null;
+      }
     };
   }, []);
 

@@ -140,7 +140,10 @@ export class PromptComposer {
       layers.push(toolRules.join('\n\n'));
     }
 
-    // Layer: Artifact instructions
+    // Layer: Workspace & Desktop Safety + Artifact instructions
+    layers.push(
+      `Never open external desktop browsers or OS applications (e.g., Start-Process, cmd start, open, xdg-open, or headed browsers) unless the user explicitly asks you to open an external app or URL on their desktop. Use <antArtifact> or the embedded Browser Pane tools (browser_navigate) for previews.`
+    );
     layers.push(ARTIFACT_SYSTEM_INSTRUCTIONS);
 
     return layers.join('\n\n');

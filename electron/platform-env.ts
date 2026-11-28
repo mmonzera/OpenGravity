@@ -91,3 +91,11 @@ export function getClaudeConfigPath(): string {
   }
   return path.join(home, '.config', 'Claude', 'claude_desktop_config.json');
 }
+
+export function getDefaultWorkspaceDir(): string {
+  const dir = path.join(os.homedir(), '.opengravity', 'workspace');
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+  } catch {}
+  return dir;
+}

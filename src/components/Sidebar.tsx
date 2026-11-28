@@ -22,6 +22,7 @@ import {
   Clock,
 } from 'lucide-react';
 import { Conversation, Project, ThemeMode, UpdateState } from '../types';
+import { OpenGravityLogo } from './OpenGravityLogo';
 
 interface SidebarProps {
   collapsed: boolean;
@@ -127,8 +128,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
           isMac ? 'pl-20' : 'pl-3.5'
         }`}
       >
-        <div className="no-drag flex min-w-0 items-center gap-2">
-          <Sparkles className="h-4 w-4 shrink-0 text-claude-accent" />
+        <div className="no-drag flex min-w-0 items-center gap-2.5">
+          <OpenGravityLogo variant="tile" className="h-6 w-6 shrink-0" />
           <span className="truncate font-serif text-[16px] font-medium tracking-tight text-claude-text">
             OpenGravity
           </span>

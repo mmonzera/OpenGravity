@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Sparkles, Send, Camera, ArrowUpRight, X } from 'lucide-react';
 import { marked } from 'marked';
 import { ModelOption, StreamEvent } from '../types';
+import { OpenGravityLogo } from './OpenGravityLogo';
 
 export const SpotlightWindow: React.FC = () => {
   const [prompt, setPrompt] = useState('');
@@ -78,9 +79,7 @@ export const SpotlightWindow: React.FC = () => {
       {/* Top Drag Bar */}
       <div className="drag-region flex items-center justify-between border-b border-claude-border px-4 py-2.5">
         <div className="no-drag flex items-center gap-2">
-          <div className="flex h-6 w-6 items-center justify-center rounded-md bg-claude-accent text-white">
-            <Sparkles className="h-3.5 w-3.5" />
-          </div>
+          <OpenGravityLogo variant="tile" className="h-6 w-6 shrink-0" />
           <span className="font-serif text-sm font-medium">OpenGravity Quick Launcher</span>
         </div>
         <div className="no-drag flex items-center gap-2">

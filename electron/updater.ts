@@ -264,16 +264,16 @@ export class UpdaterService {
       const assets: GitHubReleaseAsset[] = Array.isArray(rel.assets) ? rel.assets : [];
       const matched = selectReleaseAsset(assets, process.platform, process.arch, this.isPortable);
 
-      if (tag && compareSemver(tag, this.state.currentVersion) > 0) {
+      if (tag && compareSemver(tag, this.state.currentVersion) > 0 && matched?.browser_download_url) {
         this.setState({
           status: 'available',
           mode: fallbackMode,
           latestVersion: tag,
           releaseNotes: typeof rel.body === 'string' ? rel.body.slice(0, 1500) : undefined,
           releaseUrl: rel.html_url,
-          assetName: matched?.name,
-          downloadUrl: matched?.browser_download_url,
-          totalBytes: matched?.size,
+          assetName: matched.name,
+          downloadUrl: matched.browser_download_url,
+          totalBytes: matched.size,
           checkedAt: Date.now(),
           error: undefined,
         });
@@ -281,7 +281,7 @@ export class UpdaterService {
         this.setState({
           status: 'not-available',
           mode: fallbackMode,
-          latestVersion: tag || this.state.currentVersion,
+          latestVersion: this.state.currentVersion,
           releaseUrl: rel.html_url,
           checkedAt: Date.now(),
           error: undefined,
@@ -332,11 +332,10 @@ export class UpdaterService {
 
     // direct-installer mode
     if (!this.state.downloadUrl) {
-      if (this.state.releaseUrl) {
-        await shell.openExternal(this.state.releaseUrl);
-      } else {
-        this.setState({ status: 'error', error: 'No matching installer asset found in release.' });
-      }
+      this.setState({
+        status: 'error',
+        error: 'Installer asset is still building on GitHub Releases. Please try again in a few minutes.',
+      });
       return this.getStatus();
     }
 

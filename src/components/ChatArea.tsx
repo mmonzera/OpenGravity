@@ -48,6 +48,7 @@ import {
   InlineStepsCard,
   ThinkingBlock,
 } from './ThinkingIndicator';
+import { OpenGravityLogo } from './OpenGravityLogo';
 import { SourcesPanel } from './SourcesPanel';
 import { PlusMenu, StylePicker, ThinkingControl, ToolsPopover } from './ComposerMenu';
 import { ComposerPopupItem, MentionSlashPopup } from './MentionSlashPopup';
@@ -1103,6 +1104,17 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     }
   }, [threadMessages.length, threadMessages[threadMessages.length - 1]?.content]);
 
+  useEffect(() => {
+    if (!isStreaming) return;
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onStopStreaming();
+      }
+    };
+    window.addEventListener('keydown', onEsc);
+    return () => window.removeEventListener('keydown', onEsc);
+  }, [isStreaming, onStopStreaming]);
+
   const parsedMessages = useMemo(() => {
     const allArtifacts: ArtifactItem[] = [];
     const mapped = threadMessages.map((msg) => {
@@ -1282,8 +1294,8 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     return (
       <div className="flex min-w-0 min-h-0 flex-1 flex-col overflow-y-auto bg-claude-bg px-4 py-8">
         <div className="mx-auto flex min-h-full w-full max-w-[720px] flex-col items-center justify-center">
-          <div className="mb-3 flex items-center justify-center text-claude-accent">
-            <Sparkles className="h-7 w-7" />
+          <div className="mb-3 flex items-center justify-center">
+            <OpenGravityLogo variant="tile" className="h-12 w-12 shadow-lg" />
           </div>
           <h1 className="text-center font-serif text-4xl font-normal tracking-tight text-claude-text">
             {greeting}, {userName}
@@ -1401,17 +1413,6 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     ? deriveLiveFocus(streamingMsgEntry.msg, streamingArtifactTitle)
     : null;
   const lastUserMsg = [...threadMessages].reverse().find((m) => m.role === 'user');
-
-  useEffect(() => {
-    if (!isStreaming) return;
-    const onEsc = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        onStopStreaming();
-      }
-    };
-    window.addEventListener('keydown', onEsc);
-    return () => window.removeEventListener('keydown', onEsc);
-  }, [isStreaming, onStopStreaming]);
 
   return (
     <div className="relative flex min-w-0 min-h-0 flex-1 flex-col bg-claude-bg">
