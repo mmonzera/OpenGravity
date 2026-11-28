@@ -11,6 +11,10 @@ import {
   FileCode2,
   FolderKanban,
   FileText,
+  Globe,
+  TerminalSquare,
+  Columns2,
+  Volume2,
 } from 'lucide-react';
 
 export interface ComposerPopupItem {
@@ -63,6 +67,14 @@ export const MentionSlashPopup: React.FC<MentionSlashPopupProps> = ({
         return <Download className="h-3.5 w-3.5 text-claude-textMuted" />;
       case 'cmd-incognito':
         return <EyeOff className="h-3.5 w-3.5 text-claude-textMuted" />;
+      case 'cmd-browser':
+        return <Globe className="h-3.5 w-3.5 text-claude-accent" />;
+      case 'cmd-sandbox':
+        return <TerminalSquare className="h-3.5 w-3.5 text-claude-accent" />;
+      case 'cmd-split':
+        return <Columns2 className="h-3.5 w-3.5 text-claude-textMuted" />;
+      case 'cmd-voice':
+        return <Volume2 className="h-3.5 w-3.5 text-claude-accent" />;
       default:
         return <Sparkles className="h-3.5 w-3.5 text-claude-textMuted" />;
     }

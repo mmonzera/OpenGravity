@@ -15,6 +15,9 @@ Supported artifact types:
 - "application/vnd.ant.mermaid" (Mermaid diagram syntax)
 - "text/markdown" (rich markdown document)
 - "application/vnd.ant.code" (single-file script/code with language attribute)
+For interactive HTML/React apps that need persistence or AI calls:
+- Persistent KV storage: \`await window.storage.set(key, value)\`, \`await window.storage.get(key)\`, \`await window.storage.delete(key)\`, \`await window.storage.list(prefix)\`.
+- In-artifact AI completion: \`await window.openGravityAI.complete(prompt)\` (returns string).
 Always keep conversational explanations clear and concise outside the artifact tag.
 `.trim();
 

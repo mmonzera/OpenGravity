@@ -349,6 +349,14 @@ export interface AppSettings {
   autoApproveSafeTools: boolean;
   autoCheckUpdates: boolean;
   autoCompactContext?: boolean;
+  minimizeToTray?: boolean;
+  desktopNotifications?: boolean;
+  voiceLanguage?: string;
+  voiceAutoSpeak?: boolean;
+  voiceSttUrl?: string;
+  voiceSttApiKey?: string;
+  voiceSttModel?: string;
+  githubGistToken?: string;
   memoryEnabled: boolean;
   autoExtractMemory: boolean;
   disabledSkills: string[];
@@ -390,4 +398,23 @@ export interface PermissionDecisionPayload {
   decision: 'approve' | 'always-allow' | 'deny';
   projectId?: string;
   toolName?: string;
+}
+
+export interface SandboxResult {
+  success: boolean;
+  language: 'javascript' | 'python';
+  stdout: string;
+  stderr: string;
+  exitCode: number | null;
+  durationMs: number;
+  timedOut?: boolean;
+  images?: Array<{ name: string; dataUrl: string }>;
+}
+
+export interface BrowserAgentCommand {
+  requestId: string;
+  action: 'navigate' | 'read_page' | 'click' | 'type';
+  url?: string;
+  selector?: string;
+  text?: string;
 }

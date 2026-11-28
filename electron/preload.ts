@@ -146,4 +146,47 @@ contextBridge.exposeInMainWorld('openGravity', {
     ipcRenderer.on('updater:status', listener);
     return () => ipcRenderer.removeListener('updater:status', listener);
   },
+
+  // Wave 3: Voice, Code Sandbox, Advanced Artifacts, Browser Bridge, Tray & Notifications
+  voiceTranscribe: (payload: { audioBase64: string; mimeType?: string; language?: string }) =>
+    ipcRenderer.invoke('voice:transcribe', payload),
+  sandboxRun: (payload: { language: 'javascript' | 'python'; code: string; timeoutMs?: number }) =>
+    ipcRenderer.invoke('sandbox:run', payload),
+  artifactStorageGet: (artifactId: string, key: string) =>
+    ipcRenderer.invoke('artifact:storage-get', { artifactId, key }),
+  artifactStorageSet: (artifactId: string, key: string, value: string) =>
+    ipcRenderer.invoke('artifact:storage-set', { artifactId, key, value }),
+  artifactStorageDelete: (artifactId: string, key: string) =>
+    ipcRenderer.invoke('artifact:storage-delete', { artifactId, key }),
+  artifactStorageList: (artifactId: string, prefix?: string) =>
+    ipcRenderer.invoke('artifact:storage-list', { artifactId, prefix }),
+  artifactAiComplete: (payload: { prompt: string; model?: string }) =>
+    ipcRenderer.invoke('artifact:ai-complete', payload),
+  artifactPublishGist: (payload: {
+    filename: string;
+    content: string;
+    description?: string;
+    isPublic?: boolean;
+  }) => ipcRenderer.invoke('artifact:publish-gist', payload),
+  artifactExportStandalone: (payload: { defaultName: string; html: string }) =>
+    ipcRenderer.invoke('artifact:export-standalone', payload),
+  notifyDesktop: (payload: { title: string; body: string }) =>
+    ipcRenderer.invoke('notify:desktop', payload),
+  openExternalUrl: (url: string) => ipcRenderer.invoke('shell:open-external', url),
+  onBrowserAgentCommand: (callback: (cmd: any) => void) => {
+    const listener = (_: any, data: any) => callback(data);
+    ipcRenderer.on('browser:agent-command', listener);
+    return () => ipcRenderer.removeListener('browser:agent-command', listener);
+  },
+  sendBrowserAgentResult: (result: {
+    requestId: string;
+    ok: boolean;
+    output: string;
+    imageDataUrl?: string;
+  }) => ipcRenderer.invoke('browser:agent-result', result),
+  onTrayAction: (callback: (action: string) => void) => {
+    const listener = (_: any, action: string) => callback(action);
+    ipcRenderer.on('tray:action', listener);
+    return () => ipcRenderer.removeListener('tray:action', listener);
+  },
 });

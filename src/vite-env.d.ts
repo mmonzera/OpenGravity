@@ -99,10 +99,29 @@ export interface OpenGravityAPI {
   updaterDownload: () => Promise<any>;
   updaterInstall: () => Promise<boolean>;
   onUpdaterStatus: (callback: (state: any) => void) => () => void;
+  voiceTranscribe: (payload: { audioBase64: string; mimeType?: string; language?: string }) => Promise<{ text: string; error?: string }>;
+  sandboxRun: (payload: { language: 'javascript' | 'python'; code: string; timeoutMs?: number }) => Promise<any>;
+  artifactStorageGet: (artifactId: string, key: string) => Promise<string | null>;
+  artifactStorageSet: (artifactId: string, key: string, value: string) => Promise<boolean>;
+  artifactStorageDelete: (artifactId: string, key: string) => Promise<boolean>;
+  artifactStorageList: (artifactId: string, prefix?: string) => Promise<Array<{ key: string; value: string; updatedAt: number }>>;
+  artifactAiComplete: (payload: { prompt: string; model?: string }) => Promise<string>;
+  artifactPublishGist: (payload: { filename: string; content: string; description?: string; isPublic?: boolean }) => Promise<{ url?: string; id?: string; error?: string }>;
+  artifactExportStandalone: (payload: { defaultName: string; html: string }) => Promise<string | null>;
+  notifyDesktop: (payload: { title: string; body: string }) => Promise<boolean>;
+  openExternalUrl: (url: string) => Promise<boolean>;
+  onBrowserAgentCommand: (callback: (cmd: any) => void) => () => void;
+  sendBrowserAgentResult: (result: { requestId: string; ok: boolean; output: string; imageDataUrl?: string }) => Promise<boolean>;
+  onTrayAction: (callback: (action: string) => void) => () => void;
 }
 
 declare global {
   interface Window {
     openGravity: OpenGravityAPI;
+  }
+  namespace JSX {
+    interface IntrinsicElements {
+      webview: any;
+    }
   }
 }

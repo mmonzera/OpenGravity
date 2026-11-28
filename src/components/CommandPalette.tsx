@@ -13,6 +13,10 @@ import {
   ListChecks,
   Telescope,
   Minimize2,
+  Globe,
+  TerminalSquare,
+  Columns2,
+  Volume2,
 } from 'lucide-react';
 import { Conversation, Project } from '../types';
 
@@ -21,7 +25,7 @@ export interface PaletteAction {
   group: 'Actions' | 'Conversations' | 'Projects';
   label: string;
   hint?: string;
-  icon: 'plus' | 'theme' | 'settings' | 'mcp' | 'skills' | 'export' | 'chat' | 'project' | 'schedule' | 'tasks' | 'research' | 'compact';
+  icon: 'plus' | 'theme' | 'settings' | 'mcp' | 'skills' | 'export' | 'chat' | 'project' | 'schedule' | 'tasks' | 'research' | 'compact' | 'browser' | 'sandbox' | 'split' | 'voice';
   onRun: () => void;
 }
 
@@ -40,6 +44,10 @@ interface CommandPaletteProps {
   onOpenScheduled: () => void;
   onToggleCowork: () => void;
   onToggleResearch: () => void;
+  onToggleBrowser: () => void;
+  onOpenSandbox: () => void;
+  onToggleSplit: () => void;
+  onToggleVoice: () => void;
   onCompactActive: () => void;
   onOpenMcp: () => void;
   onExportActive: (format?: 'md' | 'pdf') => void;
@@ -60,6 +68,10 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   onOpenScheduled,
   onToggleCowork,
   onToggleResearch,
+  onToggleBrowser,
+  onOpenSandbox,
+  onToggleSplit,
+  onToggleVoice,
   onCompactActive,
   onOpenMcp,
   onExportActive,
@@ -76,6 +88,38 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         hint: 'Ctrl+N',
         icon: 'plus',
         onRun: () => onNewChat(),
+      },
+      {
+        id: 'act-browser',
+        group: 'Actions',
+        label: 'Toggle Embedded Browser Pane',
+        hint: '/browser',
+        icon: 'browser',
+        onRun: () => onToggleBrowser(),
+      },
+      {
+        id: 'act-sandbox',
+        group: 'Actions',
+        label: 'Open Code Execution Sandbox',
+        hint: '/sandbox',
+        icon: 'sandbox',
+        onRun: () => onOpenSandbox(),
+      },
+      {
+        id: 'act-split',
+        group: 'Actions',
+        label: 'Toggle Split Session (dual chat)',
+        hint: '/split',
+        icon: 'split',
+        onRun: () => onToggleSplit(),
+      },
+      {
+        id: 'act-voice',
+        group: 'Actions',
+        label: 'Toggle Voice Mode auto-read',
+        hint: '/voice',
+        icon: 'voice',
+        onRun: () => onToggleVoice(),
       },
       {
         id: 'act-research',
@@ -216,6 +260,10 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     onOpenScheduled,
     onToggleCowork,
     onToggleResearch,
+    onToggleBrowser,
+    onOpenSandbox,
+    onToggleSplit,
+    onToggleVoice,
     onCompactActive,
     onOpenMcp,
     onExportActive,
@@ -272,6 +320,14 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         return <Telescope className="h-4 w-4 text-claude-accent" />;
       case 'compact':
         return <Minimize2 className="h-4 w-4 text-claude-textMuted" />;
+      case 'browser':
+        return <Globe className="h-4 w-4 text-claude-accent" />;
+      case 'sandbox':
+        return <TerminalSquare className="h-4 w-4 text-claude-accent" />;
+      case 'split':
+        return <Columns2 className="h-4 w-4 text-claude-textMuted" />;
+      case 'voice':
+        return <Volume2 className="h-4 w-4 text-claude-accent" />;
       case 'export':
         return <Download className="h-4 w-4 text-claude-textMuted" />;
       case 'project':

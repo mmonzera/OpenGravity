@@ -21,6 +21,9 @@ import {
   X,
   Telescope,
   Minimize2,
+  Mic,
+  MicOff,
+  Volume2,
 } from 'lucide-react';
 import { marked } from 'marked';
 import {
@@ -54,7 +57,11 @@ export type SlashActionName =
   | 'export-md'
   | 'export-pdf'
   | 'incognito'
-  | 'clear';
+  | 'clear'
+  | 'browser'
+  | 'sandbox'
+  | 'split'
+  | 'voice';
 
 interface ChatAreaProps {
   threadMessages: ChatMessage[];
@@ -84,6 +91,13 @@ interface ChatAreaProps {
   isStreaming: boolean;
   isCompacting?: boolean;
   userName: string;
+  voiceMode?: boolean;
+  onToggleVoiceMode?: () => void;
+  voiceLanguage?: string;
+  hasWhisperStt?: boolean;
+  onVoiceError?: (msg: string) => void;
+  externalAttachments?: AttachmentItem[];
+  onClearExternalAttachments?: () => void;
   draftAppendText?: string;
   onClearDraftAppendText?: () => void;
   onSendMessage: (text: string, attachments: AttachmentItem[]) => void;
@@ -193,6 +207,11 @@ interface ComposerBoxProps {
   onCompactChat: () => void;
   onRunSlashAction: (action: SlashActionName) => void;
   onSelectProjectFromMention?: (projectId: string) => void;
+  voiceMode?: boolean;
+  onToggleVoiceMode?: () => void;
+  voiceLanguage?: string;
+  hasWhisperStt?: boolean;
+  onVoiceError?: (msg: string) => void;
   isStreaming: boolean;
   onSend: () => void;
   onStop: () => void;
@@ -238,6 +257,11 @@ const ComposerBox: React.FC<ComposerBoxProps> = ({
   onCompactChat,
   onRunSlashAction,
   onSelectProjectFromMention,
+  voiceMode,
+  onToggleVoiceMode,
+  voiceLanguage,
+  hasWhisperStt,
+  onVoiceError,
   isStreaming,
   onSend,
   onStop,
@@ -255,7 +279,104 @@ const ComposerBox: React.FC<ComposerBoxProps> = ({
   const [workspaceFiles, setWorkspaceFiles] = useState<Array<{ relativePath: string; fullPath: string; size: number }>>([]);
   const [popupSelIdx, setPopupSelIdx] = useState(0);
   const [popupDismissed, setPopupDismissed] = useState(false);
+  const [isRecording, setIsRecording] = useState(false);
+  const [isTranscribing, setIsTranscribing] = useState(false);
+  const mediaRecRef = useRef<MediaRecorder | null>(null);
+  const speechRecRef = useRef<any>(null);
+  const audioChunksRef = useRef<Blob[]>([]);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+
+  const toggleVoiceDictation = async () => {
+    if (isRecording) {
+      try {
+        mediaRecRef.current?.stop();
+      } catch {}
+      try {
+        speechRecRef.current?.stop();
+      } catch {}
+      setIsRecording(false);
+      return;
+    }
+
+    if (hasWhisperStt && navigator.mediaDevices?.getUserMedia) {
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        const rec = new MediaRecorder(stream);
+        audioChunksRef.current = [];
+        rec.ondataavailable = (ev) => {
+          if (ev.data.size > 0) audioChunksRef.current.push(ev.data);
+        };
+        rec.onstop = async () => {
+          stream.getTracks().forEach((t) => t.stop());
+          const blob = new Blob(audioChunksRef.current, { type: rec.mimeType || 'audio/webm' });
+          if (blob.size < 200) return;
+          setIsTranscribing(true);
+          try {
+            const ab = await blob.arrayBuffer();
+            const bytes = new Uint8Array(ab);
+            let bin = '';
+            for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+            const res = await window.openGravity.voiceTranscribe({
+              audioBase64: btoa(bin),
+              mimeType: rec.mimeType || 'audio/webm',
+              language: voiceLanguage || 'id-ID',
+            });
+            if (res?.text) {
+              setInput(input ? `${input} ${res.text}` : res.text);
+              textareaRef.current?.focus();
+            } else if (res?.error) {
+              onVoiceError?.(res.error);
+            }
+          } finally {
+            setIsTranscribing(false);
+          }
+        };
+        mediaRecRef.current = rec;
+        rec.start();
+        setIsRecording(true);
+        return;
+      } catch (err: any) {
+        onVoiceError?.(err?.message || 'Microphone access denied.');
+        return;
+      }
+    }
+
+    const SpeechRec = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+    if (!SpeechRec) {
+      onVoiceError?.('Speech recognition unavailable. Configure Whisper STT in Settings > Capabilities.');
+      return;
+    }
+    try {
+      const recognition = new SpeechRec();
+      recognition.lang = voiceLanguage || 'id-ID';
+      recognition.interimResults = false;
+      recognition.continuous = false;
+      recognition.onresult = (ev: any) => {
+        const transcript = Array.from(ev.results || [])
+          .map((r: any) => r[0]?.transcript || '')
+          .join(' ')
+          .trim();
+        if (transcript) {
+          setInput(input ? `${input} ${transcript}` : transcript);
+          textareaRef.current?.focus();
+        }
+      };
+      recognition.onerror = (ev: any) => {
+        setIsRecording(false);
+        onVoiceError?.(
+          ev?.error === 'network' || ev?.error === 'service-not-allowed'
+            ? 'Built-in speech requires online engine. Set Whisper STT URL/Key in Settings > Capabilities.'
+            : `Dictation error: ${ev?.error || 'unknown'}`
+        );
+      };
+      recognition.onend = () => setIsRecording(false);
+      speechRecRef.current = recognition;
+      recognition.start();
+      setIsRecording(true);
+    } catch (err: any) {
+      onVoiceError?.(err?.message || 'Failed starting voice dictation.');
+    }
+  };
 
   const currentModelObj = models.find((m) => m.id === selectedModel) || {
     id: selectedModel,
@@ -311,6 +432,10 @@ const ComposerBox: React.FC<ComposerBoxProps> = ({
     if (triggerMatch.mode === 'slash') {
       const cmds: ComposerPopupItem[] = [
         { id: 'cmd-research', kind: 'command', label: '/research', description: 'Toggle Deep Research Mode', badge: 'Mode' },
+        { id: 'cmd-browser', kind: 'command', label: '/browser', description: 'Toggle Embedded Browser Pane', badge: 'Web' },
+        { id: 'cmd-sandbox', kind: 'command', label: '/sandbox', description: 'Open Code Execution Sandbox', badge: 'Run' },
+        { id: 'cmd-split', kind: 'command', label: '/split', description: 'Toggle Split Session (dual chat)', badge: 'Split' },
+        { id: 'cmd-voice', kind: 'command', label: '/voice', description: 'Toggle Voice Mode auto-read', badge: 'Voice' },
         { id: 'cmd-compact', kind: 'command', label: '/compact', description: 'Summarize & compact chat context', badge: 'Context' },
         { id: 'cmd-tasks', kind: 'command', label: '/tasks', description: 'Toggle Cowork Task & Subagent Panel', badge: 'Cowork' },
         { id: 'cmd-schedule', kind: 'command', label: '/schedule', description: 'Manage scheduled prompts', badge: 'Auto' },
@@ -392,6 +517,10 @@ const ComposerBox: React.FC<ComposerBoxProps> = ({
         'cmd-export-pdf': 'export-pdf',
         'cmd-incognito': 'incognito',
         'cmd-clear': 'clear',
+        'cmd-browser': 'browser',
+        'cmd-sandbox': 'sandbox',
+        'cmd-split': 'split',
+        'cmd-voice': 'voice',
       };
       const act = actionMap[item.id];
       if (act) onRunSlashAction(act);
@@ -512,8 +641,8 @@ const ComposerBox: React.FC<ComposerBoxProps> = ({
         />
       )}
 
-      {/* Active Mode Badges (Research / Web / Incognito) */}
-      {(researchMode || webEnabled || incognito) && (
+      {/* Active Mode Badges (Research / Web / Voice / Incognito) */}
+      {(researchMode || webEnabled || voiceMode || incognito) && (
         <div className="flex flex-wrap items-center gap-1.5 px-4 pt-2.5">
           {researchMode && (
             <span className="inline-flex items-center gap-1 rounded-full bg-claude-accentSoft px-2 py-0.5 text-[11px] font-medium text-claude-accent">
@@ -527,6 +656,22 @@ const ComposerBox: React.FC<ComposerBoxProps> = ({
               >
                 <X className="h-3 w-3" />
               </button>
+            </span>
+          )}
+          {voiceMode && (
+            <span className="inline-flex items-center gap-1 rounded-full bg-claude-accentSoft px-2 py-0.5 text-[11px] font-medium text-claude-accent">
+              <Volume2 className="h-3 w-3" />
+              Voice Mode on
+              {onToggleVoiceMode && (
+                <button
+                  type="button"
+                  aria-label="Disable voice mode"
+                  onClick={onToggleVoiceMode}
+                  className="ml-0.5 hover:opacity-75"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              )}
             </span>
           )}
           {webEnabled && (
@@ -805,6 +950,20 @@ const ComposerBox: React.FC<ComposerBoxProps> = ({
             onChange={onChangeThinking}
           />
 
+          <button
+            type="button"
+            disabled={isTranscribing}
+            onClick={toggleVoiceDictation}
+            aria-label={isRecording ? 'Stop voice dictation' : 'Start voice dictation'}
+            className={`flex h-8 w-8 items-center justify-center rounded-full border transition ${
+              isRecording
+                ? 'animate-pulse border-red-400 bg-red-500/20 text-red-400'
+                : 'border-claude-border text-claude-textMuted hover:bg-claude-surfaceHover hover:text-claude-text'
+            }`}
+          >
+            {isRecording ? <MicOff className="h-3.5 w-3.5" /> : <Mic className="h-3.5 w-3.5" />}
+          </button>
+
           {isStreaming ? (
             <button
               type="button"
@@ -859,6 +1018,13 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   isStreaming,
   isCompacting,
   userName,
+  voiceMode,
+  onToggleVoiceMode,
+  voiceLanguage,
+  hasWhisperStt,
+  onVoiceError,
+  externalAttachments,
+  onClearExternalAttachments,
   draftAppendText,
   onClearDraftAppendText,
   onSendMessage,
@@ -893,6 +1059,13 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
       onClearDraftAppendText?.();
     }
   }, [draftAppendText]);
+
+  useEffect(() => {
+    if (externalAttachments && externalAttachments.length > 0) {
+      setAttachments((prev) => [...prev, ...externalAttachments]);
+      onClearExternalAttachments?.();
+    }
+  }, [externalAttachments]);
 
   const estimatedTokens = useMemo(() => {
     let chars = input.length;
@@ -1096,6 +1269,11 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
               onCompactChat={onCompactChat}
               onRunSlashAction={onRunSlashAction}
               onSelectProjectFromMention={onSelectProjectFromMention}
+              voiceMode={voiceMode}
+              onToggleVoiceMode={onToggleVoiceMode}
+              voiceLanguage={voiceLanguage}
+              hasWhisperStt={hasWhisperStt}
+              onVoiceError={onVoiceError}
               isStreaming={isStreaming}
               onSend={handleSubmit}
               onStop={onStopStreaming}
@@ -1308,6 +1486,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                     onSelectLeaf={onSelectBranchLeaf}
                     onRetry={() => onRetryMessage(msg.id)}
                     onFeedback={(fb) => onFeedback(msg.id, fb)}
+                    voiceLanguage={voiceLanguage}
                   />
                 )}
               </div>
@@ -1369,6 +1548,11 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
             onCompactChat={onCompactChat}
             onRunSlashAction={onRunSlashAction}
             onSelectProjectFromMention={onSelectProjectFromMention}
+            voiceMode={voiceMode}
+            onToggleVoiceMode={onToggleVoiceMode}
+            voiceLanguage={voiceLanguage}
+            hasWhisperStt={hasWhisperStt}
+            onVoiceError={onVoiceError}
             isStreaming={isStreaming}
             onSend={handleSubmit}
             onStop={onStopStreaming}

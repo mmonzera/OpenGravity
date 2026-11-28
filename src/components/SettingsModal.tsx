@@ -436,6 +436,37 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       </span>
                     </label>
                   </div>
+
+                  {/* Tray & Desktop Notifications */}
+                  <div className="space-y-3 rounded-xl border border-claude-border bg-claude-surface p-4">
+                    <div className="text-sm font-medium text-claude-text">Window &amp; Notifications</div>
+                    <label className="flex items-center gap-2.5">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(draft.minimizeToTray)}
+                        onChange={(e) =>
+                          setDraft({ ...draft, minimizeToTray: e.target.checked })
+                        }
+                        className="accent-claude-accent"
+                      />
+                      <span className="text-claude-textSecondary">
+                        Minimize to System Tray when closing window instead of quitting
+                      </span>
+                    </label>
+                    <label className="flex items-center gap-2.5">
+                      <input
+                        type="checkbox"
+                        checked={draft.desktopNotifications !== false}
+                        onChange={(e) =>
+                          setDraft({ ...draft, desktopNotifications: e.target.checked })
+                        }
+                        className="accent-claude-accent"
+                      />
+                      <span className="text-claude-textSecondary">
+                        Send native desktop notification when replies complete in the background
+                      </span>
+                    </label>
+                  </div>
                 </>
               )}
 
@@ -547,6 +578,71 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         className="w-full rounded-xl border border-claude-border bg-claude-input px-3 py-2 font-mono text-xs text-claude-text"
                       />
                     )}
+                  </div>
+
+                  {/* Voice Dictation & Speech */}
+                  <div className="space-y-3 rounded-xl border border-claude-border bg-claude-surface p-4">
+                    <div className="text-sm font-medium text-claude-text">Voice Dictation &amp; Speech (Wave 3)</div>
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <div>
+                        <label className="mb-1 block text-claude-textSecondary">Speech Language</label>
+                        <select
+                          value={draft.voiceLanguage || 'id-ID'}
+                          onChange={(e) => setDraft({ ...draft, voiceLanguage: e.target.value })}
+                          className="w-full rounded-xl border border-claude-border bg-claude-input px-3 py-2 text-xs text-claude-text"
+                        >
+                          <option value="id-ID">Indonesian (id-ID)</option>
+                          <option value="en-US">English US (en-US)</option>
+                          <option value="en-GB">English UK (en-GB)</option>
+                          <option value="ja-JP">Japanese (ja-JP)</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-claude-textSecondary">Whisper STT Model (optional)</label>
+                        <input
+                          value={draft.voiceSttModel || 'whisper-1'}
+                          onChange={(e) => setDraft({ ...draft, voiceSttModel: e.target.value })}
+                          placeholder="whisper-1 or whisper-large-v3"
+                          className="w-full rounded-xl border border-claude-border bg-claude-input px-3 py-2 font-mono text-xs text-claude-text"
+                        />
+                      </div>
+                    </div>
+                    <input
+                      value={draft.voiceSttUrl || ''}
+                      onChange={(e) => setDraft({ ...draft, voiceSttUrl: e.target.value })}
+                      placeholder="Optional Whisper STT URL (e.g., https://api.groq.com/openai/v1/audio/transcriptions)"
+                      className="w-full rounded-xl border border-claude-border bg-claude-input px-3 py-2 font-mono text-xs text-claude-text"
+                    />
+                    <input
+                      type="password"
+                      value={draft.voiceSttApiKey || ''}
+                      onChange={(e) => setDraft({ ...draft, voiceSttApiKey: e.target.value })}
+                      placeholder="Optional STT API Key (defaults to OpenAI key if URL omitted)"
+                      className="w-full rounded-xl border border-claude-border bg-claude-input px-3 py-2 font-mono text-xs text-claude-text"
+                    />
+                    <label className="flex items-center gap-2.5">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(draft.voiceAutoSpeak)}
+                        onChange={(e) => setDraft({ ...draft, voiceAutoSpeak: e.target.checked })}
+                        className="accent-claude-accent"
+                      />
+                      <span className="text-claude-textSecondary">
+                        Enable Voice Mode (auto-read completed assistant replies aloud) by default
+                      </span>
+                    </label>
+                  </div>
+
+                  {/* Artifact Sharing (GitHub Gist) */}
+                  <div className="space-y-2 rounded-xl border border-claude-border bg-claude-surface p-4">
+                    <div className="text-sm font-medium text-claude-text">Artifact Publishing</div>
+                    <input
+                      type="password"
+                      value={draft.githubGistToken || ''}
+                      onChange={(e) => setDraft({ ...draft, githubGistToken: e.target.value })}
+                      placeholder="GitHub Personal Access Token (gist scope) for Publish to Gist"
+                      className="w-full rounded-xl border border-claude-border bg-claude-input px-3 py-2 font-mono text-xs text-claude-text"
+                    />
                   </div>
 
                   {/* Memory Management */}

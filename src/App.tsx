@@ -14,6 +14,10 @@ import {
   FolderKanban,
   Sparkles,
   ListChecks,
+  Globe,
+  TerminalSquare,
+  Columns2,
+  Volume2,
 } from 'lucide-react';
 import {
   AgentMode,
@@ -21,6 +25,7 @@ import {
   AppSettings,
   ArtifactItem,
   AttachmentItem,
+  BrowserAgentCommand,
   ChatMessage,
   Conversation,
   CoworkTaskItem,
@@ -39,6 +44,8 @@ import { Sidebar } from './components/Sidebar';
 import { ChatArea, SlashActionName } from './components/ChatArea';
 import { ArtifactPanel } from './components/ArtifactPanel';
 import { CoworkPanel } from './components/CoworkPanel';
+import { BrowserPane } from './components/BrowserPane';
+import { SandboxModal } from './components/SandboxModal';
 import { ProjectsModal } from './components/ProjectsModal';
 import { McpManagerModal } from './components/McpManagerModal';
 import { SettingsModal, SettingsTab } from './components/SettingsModal';
@@ -54,6 +61,7 @@ import {
   findLatestLeafUnder,
   getActiveThread,
 } from './utils/conversationTree';
+import { speakText } from './utils/voice';
 
 export const App: React.FC = () => {
   if (window.location.hash === '#spotlight') {
@@ -96,6 +104,17 @@ const MainWorkspace: React.FC = () => {
   const [activeArtifactId, setActiveArtifactId] = useState<string | null>(null);
   const [showArtifactPanel, setShowArtifactPanel] = useState(false);
   const [showCoworkPanel, setShowCoworkPanel] = useState(false);
+  const [showBrowserPane, setShowBrowserPane] = useState(false);
+  const [pendingBrowserCmd, setPendingBrowserCmd] = useState<BrowserAgentCommand | null>(null);
+  const [showSandboxModal, setShowSandboxModal] = useState(false);
+  const [sandboxInitial, setSandboxInitial] = useState<{ language: 'javascript' | 'python'; code?: string }>({
+    language: 'javascript',
+  });
+  const [splitSessionOpen, setSplitSessionOpen] = useState(false);
+  const [secondaryConvId, setSecondaryConvId] = useState<string | null>(null);
+  const [secondaryModel, setSecondaryModel] = useState('opencode-go/claude-haiku-5-5');
+  const [voiceMode, setVoiceMode] = useState(false);
+  const [externalAttachments, setExternalAttachments] = useState<AttachmentItem[]>([]);
   const [isCompacting, setIsCompacting] = useState(false);
   const [draftAppendText, setDraftAppendText] = useState('');
 
@@ -155,8 +174,12 @@ const MainWorkspace: React.FC = () => {
       if (state.settings?.defaultAgentMode) setAgentMode(state.settings.defaultAgentMode);
       if (state.settings?.defaultStyleId) setDraftStyleId(state.settings.defaultStyleId);
       if (state.settings?.defaultThinking) setDraftThinking(state.settings.defaultThinking);
+      if (state.settings?.voiceAutoSpeak) setVoiceMode(true);
       if (state.conversations?.length) {
         setActiveConversationId(state.conversations[0].id);
+        if (state.conversations.length > 1) {
+          setSecondaryConvId(state.conversations[1].id);
+        }
       }
 
       const [health, modelList, mcpList, memList, skillList, styleList, schedList, info, upd] = await Promise.all([
@@ -208,9 +231,20 @@ const MainWorkspace: React.FC = () => {
         });
       }
     });
+    const unsubBrowserCmd = window.openGravity.onBrowserAgentCommand((cmd: BrowserAgentCommand) => {
+      setShowBrowserPane(true);
+      setPendingBrowserCmd(cmd);
+    });
+    const unsubTray = window.openGravity.onTrayAction((action: string) => {
+      if (action === 'new-chat') {
+        handleNewChat();
+      }
+    });
     return () => {
       unsubUpdater();
       unsubScheduler();
+      unsubBrowserCmd();
+      unsubTray();
     };
   }, []);
 
@@ -331,6 +365,18 @@ const MainWorkspace: React.FC = () => {
         if (ev.type === 'done' && finishedConv) {
           maybeAutoTitle(finishedConv);
           scheduleMemoryExtraction(finishedConv);
+          const finishedMsg = (finishedConv as Conversation).messages.find((m) => m.id === ev.messageId);
+          if (finishedMsg?.content) {
+            if (voiceMode) {
+              speakText(finishedMsg.content, settings?.voiceLanguage || 'id-ID');
+            }
+            if (!document.hasFocus() && settings?.desktopNotifications !== false) {
+              window.openGravity.notifyDesktop({
+                title: (finishedConv as Conversation).title || 'OpenGravity Reply Ready',
+                body: finishedMsg.content.slice(0, 140),
+              });
+            }
+          }
         }
         return updated;
       });
@@ -373,6 +419,16 @@ const MainWorkspace: React.FC = () => {
     const pid = activeConversation?.projectId ?? activeProjectId;
     return projects.find((p) => p.id === pid);
   }, [projects, activeConversation?.projectId, activeProjectId]);
+
+  const secondaryConversation = useMemo(
+    () => conversations.find((c) => c.id === secondaryConvId) || null,
+    [conversations, secondaryConvId]
+  );
+  const secondaryThread = useMemo(
+    () => getActiveThread(secondaryConversation),
+    [secondaryConversation]
+  );
+  const isSecondaryStreaming = Boolean(secondaryThread.some((m) => m.isStreaming));
 
   const isStreaming = Boolean(activeThread.some((m) => m.isStreaming));
 
@@ -976,7 +1032,86 @@ const MainWorkspace: React.FC = () => {
       case 'clear':
         handleNewChat();
         break;
+      case 'browser':
+        setShowBrowserPane((v) => !v);
+        break;
+      case 'sandbox':
+        setSandboxInitial({ language: 'javascript' });
+        setShowSandboxModal(true);
+        break;
+      case 'split':
+        setSplitSessionOpen((v) => !v);
+        break;
+      case 'voice':
+        setVoiceMode((v) => {
+          const next = !v;
+          pushToast({ kind: 'info', title: next ? 'Voice Mode enabled (auto-read replies)' : 'Voice Mode off' });
+          return next;
+        });
+        break;
     }
+  };
+
+  const handleSecondarySendMessage = (text: string, atts: AttachmentItem[]) => {
+    const now = Date.now();
+    const userMsg: ChatMessage = {
+      id: `msg-u-${now}-s`,
+      parentId: secondaryThread.length ? secondaryThread[secondaryThread.length - 1].id : null,
+      role: 'user',
+      content: text,
+      attachments: atts,
+      createdAt: now,
+    };
+    const assistMsg: ChatMessage = {
+      id: `msg-a-${now + 1}-s`,
+      parentId: userMsg.id,
+      role: 'assistant',
+      content: '',
+      thinking: '',
+      toolCalls: [],
+      model: secondaryModel,
+      createdAt: now + 1,
+      isStreaming: true,
+    };
+
+    let targetConv: Conversation;
+    let nextConversations: Conversation[];
+    let historyForBridge: ChatMessage[] = [];
+
+    if (!secondaryConversation) {
+      targetConv = {
+        id: `conv-split-${now}`,
+        title: `Split: ${text.slice(0, 36) || 'Session'}`,
+        projectId: activeProjectId || undefined,
+        model: secondaryModel,
+        agentMode,
+        styleId: draftStyleId,
+        thinking: draftThinking,
+        webEnabled: draftWebEnabled,
+        activeLeafId: assistMsg.id,
+        messages: [userMsg, assistMsg],
+        artifacts: [],
+        createdAt: now,
+        updatedAt: now,
+      };
+      nextConversations = [targetConv, ...conversations];
+      historyForBridge = [userMsg];
+    } else {
+      targetConv = {
+        ...secondaryConversation,
+        model: secondaryModel,
+        activeLeafId: assistMsg.id,
+        messages: [...secondaryConversation.messages, userMsg, assistMsg],
+        updatedAt: now,
+      };
+      nextConversations = conversations.map((c) => (c.id === secondaryConversation.id ? targetConv : c));
+      historyForBridge = [...secondaryThread, userMsg];
+    }
+
+    setConversations(nextConversations);
+    setSecondaryConvId(targetConv.id);
+    window.openGravity.saveConversations(nextConversations);
+    dispatchGeneration(targetConv, historyForBridge, assistMsg);
   };
 
   const handleCreateSkillFromChat = async () => {
@@ -1247,6 +1382,60 @@ const MainWorkspace: React.FC = () => {
           </div>
 
           <div className="no-drag flex h-full shrink-0 items-center gap-1">
+            <button
+              type="button"
+              onClick={() => setSplitSessionOpen((v) => !v)}
+              aria-label="Toggle split session chat"
+              className={`mr-1 inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
+                splitSessionOpen
+                  ? 'border-claude-accent bg-claude-accentSoft text-claude-accent'
+                  : 'border-claude-border bg-claude-surface text-claude-textSecondary hover:text-claude-text'
+              }`}
+            >
+              <Columns2 className="h-3.5 w-3.5" />
+              <span className="hidden lg:inline">Split</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowBrowserPane((v) => !v)}
+              aria-label="Toggle embedded browser pane"
+              className={`mr-1 inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
+                showBrowserPane
+                  ? 'border-claude-accent bg-claude-accentSoft text-claude-accent'
+                  : 'border-claude-border bg-claude-surface text-claude-textSecondary hover:text-claude-text'
+              }`}
+            >
+              <Globe className="h-3.5 w-3.5" />
+              <span className="hidden lg:inline">Browser</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setSandboxInitial({ language: 'javascript' });
+                setShowSandboxModal(true);
+              }}
+              aria-label="Open code execution sandbox"
+              className="mr-1 inline-flex items-center gap-1.5 rounded-lg border border-claude-border bg-claude-surface px-2.5 py-1 text-xs font-medium text-claude-textSecondary transition hover:text-claude-text"
+            >
+              <TerminalSquare className="h-3.5 w-3.5" />
+              <span className="hidden lg:inline">Sandbox</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setVoiceMode((v) => !v)}
+              aria-label="Toggle voice auto-read mode"
+              className={`mr-1 inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-xs transition ${
+                voiceMode
+                  ? 'border-claude-accent bg-claude-accentSoft text-claude-accent'
+                  : 'border-claude-border bg-claude-surface text-claude-textMuted hover:text-claude-text'
+              }`}
+            >
+              <Volume2 className="h-3.5 w-3.5" />
+            </button>
+
             {activeConversation && (
               <button
                 type="button"
@@ -1372,6 +1561,13 @@ const MainWorkspace: React.FC = () => {
             isStreaming={isStreaming}
             isCompacting={isCompacting}
             userName={settings?.userName || 'Katsumi'}
+            voiceMode={voiceMode}
+            onToggleVoiceMode={() => setVoiceMode((v) => !v)}
+            voiceLanguage={settings?.voiceLanguage || 'id-ID'}
+            hasWhisperStt={Boolean(settings?.voiceSttUrl || settings?.voiceSttApiKey || settings?.providers?.openai?.apiKey)}
+            onVoiceError={(msg) => pushToast({ kind: 'error', title: 'Voice Dictation', description: msg })}
+            externalAttachments={externalAttachments}
+            onClearExternalAttachments={() => setExternalAttachments([])}
             draftAppendText={draftAppendText}
             onClearDraftAppendText={() => setDraftAppendText('')}
             onSendMessage={handleSendMessage}
@@ -1401,6 +1597,114 @@ const MainWorkspace: React.FC = () => {
             onOpenProjectsModal={() => setShowProjectsModal(true)}
           />
 
+          {splitSessionOpen && (
+            <div className="flex min-w-0 flex-1 flex-col border-l border-claude-border bg-claude-bg">
+              <div className="flex items-center justify-between gap-2 border-b border-claude-border bg-claude-sidebar/60 px-3 py-1.5 text-xs">
+                <div className="flex min-w-0 items-center gap-2">
+                  <Columns2 className="h-3.5 w-3.5 shrink-0 text-claude-accent" />
+                  <select
+                    aria-label="Select split session conversation"
+                    value={secondaryConvId || ''}
+                    onChange={(e) => setSecondaryConvId(e.target.value || null)}
+                    className="max-w-[180px] truncate rounded-lg border border-claude-border bg-claude-input px-2 py-1 text-xs text-claude-text"
+                  >
+                    <option value="">New Split Chat</option>
+                    {conversations.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.title || 'Untitled'}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setSecondaryConvId(null)}
+                    className="rounded-md border border-claude-border px-2 py-0.5 text-[11px] text-claude-textSecondary hover:bg-claude-surfaceHover"
+                  >
+                    + New
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSplitSessionOpen(false)}
+                    aria-label="Close split session"
+                    className="rounded p-1 text-claude-textMuted hover:bg-claude-surfaceHover hover:text-claude-text"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+              <ChatArea
+                threadMessages={secondaryThread}
+                allMessages={secondaryConversation?.messages || []}
+                models={models}
+                selectedModel={secondaryConversation?.model || secondaryModel}
+                onSelectModel={(mid) => {
+                  setSecondaryModel(mid);
+                  if (secondaryConversation) {
+                    const next = conversations.map((c) =>
+                      c.id === secondaryConversation.id ? { ...c, model: mid } : c
+                    );
+                    setConversations(next);
+                  }
+                }}
+                agentMode={agentMode}
+                onSelectAgentMode={setAgentMode}
+                styles={styles}
+                activeStyleId={secondaryConversation?.styleId || draftStyleId}
+                onSelectStyle={(sid) => {
+                  if (secondaryConversation) {
+                    const next = conversations.map((c) =>
+                      c.id === secondaryConversation.id ? { ...c, styleId: sid } : c
+                    );
+                    setConversations(next);
+                  }
+                }}
+                onManageStyles={() => {
+                  setSettingsTab('styles');
+                  setShowSettingsModal(true);
+                }}
+                thinking={secondaryConversation?.thinking || draftThinking}
+                onChangeThinking={() => {}}
+                webEnabled={Boolean(secondaryConversation?.webEnabled)}
+                onToggleWeb={() => {}}
+                researchMode={Boolean(secondaryConversation?.researchMode)}
+                onToggleResearchMode={() => {}}
+                incognito={Boolean(secondaryConversation?.incognito)}
+                onToggleIncognito={() => {}}
+                skills={skills}
+                mcpServers={mcpServers}
+                onToggleMcpServer={async (name, disabled) => {
+                  const updated = await window.openGravity.mcpToggleDisabled(name, disabled);
+                  setMcpServers(updated);
+                }}
+                projects={projects}
+                activeProject={activeProject}
+                isStreaming={isSecondaryStreaming}
+                userName={settings?.userName || 'Katsumi'}
+                voiceLanguage={settings?.voiceLanguage || 'id-ID'}
+                onSendMessage={handleSecondarySendMessage}
+                onEditMessage={() => {}}
+                onRetryMessage={() => {}}
+                onSelectBranchLeaf={() => {}}
+                onFeedback={() => {}}
+                onStopStreaming={() => secondaryConvId && window.openGravity.cancelChat(secondaryConvId)}
+                onCompactChat={() => {}}
+                onRunSlashAction={handleRunSlashAction}
+                onOpenArtifact={(id) => {
+                  setActiveArtifactId(id);
+                  setShowArtifactPanel(true);
+                }}
+                onSyncArtifacts={(list) => setArtifacts(list)}
+                onToolDecision={(toolCallId, decision) =>
+                  window.openGravity.resolvePermission({ toolCallId, decision })
+                }
+                onOpenMcpModal={() => setShowMcpModal(true)}
+                onOpenProjectsModal={() => setShowProjectsModal(true)}
+              />
+            </div>
+          )}
+
           {showCoworkPanel && activeConversation && (
             <CoworkPanel
               tasks={activeConversation.tasks || []}
@@ -1416,9 +1720,28 @@ const MainWorkspace: React.FC = () => {
             <ArtifactPanel
               artifacts={artifacts}
               activeArtifactId={activeArtifactId}
+              activeModel={activeConversation?.model || selectedModel}
               onSelectArtifact={setActiveArtifactId}
               onUpdateArtifact={handleUpdateArtifact}
+              onRunInSandbox={(lang, code) => {
+                setSandboxInitial({ language: lang, code });
+                setShowSandboxModal(true);
+              }}
+              onNotify={(kind, title, desc) => pushToast({ kind, title, description: desc })}
               onClose={() => setShowArtifactPanel(false)}
+            />
+          )}
+
+          {showBrowserPane && (
+            <BrowserPane
+              pendingCommand={pendingBrowserCmd}
+              onClearPendingCommand={() => setPendingBrowserCmd(null)}
+              onCaptureToChat={(atts, hint) => {
+                setExternalAttachments(atts);
+                if (hint) setDraftAppendText(hint);
+                pushToast({ kind: 'success', title: 'Captured page to composer' });
+              }}
+              onClose={() => setShowBrowserPane(false)}
             />
           )}
         </div>
@@ -1483,12 +1806,25 @@ const MainWorkspace: React.FC = () => {
         onOpenScheduled={() => setShowScheduledModal(true)}
         onToggleCowork={() => setShowCoworkPanel((v) => !v)}
         onToggleResearch={() => handleRunSlashAction('research')}
+        onToggleBrowser={() => handleRunSlashAction('browser')}
+        onOpenSandbox={() => handleRunSlashAction('sandbox')}
+        onToggleSplit={() => handleRunSlashAction('split')}
+        onToggleVoice={() => handleRunSlashAction('voice')}
         onCompactActive={() => handleCompactChat()}
         onOpenMcp={() => setShowMcpModal(true)}
         onExportActive={(fmt) => handleExport(fmt || 'md')}
       />
 
       {/* Modals */}
+      {showSandboxModal && (
+        <SandboxModal
+          initialLanguage={sandboxInitial.language}
+          initialCode={sandboxInitial.code}
+          onInsertResultToChat={(txt) => setDraftAppendText(txt)}
+          onClose={() => setShowSandboxModal(false)}
+        />
+      )}
+
       {showSkillsModal && (
         <SkillsModal
           skills={skills}

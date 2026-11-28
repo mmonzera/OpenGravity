@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   X,
   Code2,
@@ -12,6 +12,9 @@ import {
   Layers,
   Pencil,
   Save,
+  Share2,
+  TerminalSquare,
+  Globe,
 } from 'lucide-react';
 import { marked } from 'marked';
 import { ArtifactItem } from '../types';
@@ -19,16 +22,57 @@ import { ArtifactItem } from '../types';
 interface ArtifactPanelProps {
   artifacts: ArtifactItem[];
   activeArtifactId: string | null;
+  activeModel?: string;
   onSelectArtifact: (id: string) => void;
   onUpdateArtifact?: (artifactId: string, newContent: string) => void;
+  onRunInSandbox?: (language: 'javascript' | 'python', code: string) => void;
+  onNotify?: (kind: 'success' | 'error' | 'info', title: string, desc?: string) => void;
   onClose: () => void;
+}
+
+function buildBridgeScript(artifactId: string): string {
+  const safeId = JSON.stringify(artifactId);
+  return `<script>
+(function(){
+  const AID = ${safeId};
+  const pending = new Map();
+  let seq = 1;
+  window.addEventListener('message', function(ev){
+    const d = ev.data;
+    if (!d || d.channel !== 'opengravity-artifact-res') return;
+    const p = pending.get(d.reqId);
+    if (!p) return;
+    pending.delete(d.reqId);
+    if (d.ok) p.resolve(d.data); else p.reject(new Error(d.error || 'Artifact bridge error'));
+  });
+  function rpc(op, payload) {
+    return new Promise(function(resolve, reject){
+      const reqId = 'ar-' + (seq++) + '-' + Date.now();
+      pending.set(reqId, { resolve: resolve, reject: reject });
+      window.parent.postMessage({ channel: 'opengravity-artifact', artifactId: AID, reqId: reqId, op: op, payload: payload }, '*');
+    });
+  }
+  window.storage = {
+    get: function(key){ return rpc('storage:get', { key: key }); },
+    set: function(key, value){ return rpc('storage:set', { key: key, value: typeof value === 'string' ? value : JSON.stringify(value) }); },
+    delete: function(key){ return rpc('storage:delete', { key: key }); },
+    list: function(prefix){ return rpc('storage:list', { prefix: prefix || '' }); }
+  };
+  window.openGravityAI = {
+    complete: function(prompt){ return rpc('ai:complete', { prompt: prompt }); }
+  };
+})();
+</script>`;
 }
 
 export const ArtifactPanel: React.FC<ArtifactPanelProps> = ({
   artifacts,
   activeArtifactId,
+  activeModel,
   onSelectArtifact,
   onUpdateArtifact,
+  onRunInSandbox,
+  onNotify,
   onClose,
 }) => {
   const [tab, setTab] = useState<'preview' | 'code' | 'edit'>('preview');
@@ -36,6 +80,9 @@ export const ArtifactPanel: React.FC<ArtifactPanelProps> = ({
   const [expanded, setExpanded] = useState(false);
   const [reloadNonce, setReloadNonce] = useState(0);
   const [draftCode, setDraftCode] = useState('');
+  const [showShareMenu, setShowShareMenu] = useState(false);
+  const [publishing, setPublishing] = useState(false);
+  const iframeRef = useRef<HTMLIFrameElement>(null);
 
   const active = useMemo(
     () => artifacts.find((a) => a.id === activeArtifactId) || artifacts[artifacts.length - 1],
@@ -48,16 +95,63 @@ export const ArtifactPanel: React.FC<ArtifactPanelProps> = ({
     }
   }, [active?.id, active?.content]);
 
-  const iframeSrcDoc = useMemo(() => {
+  // PostMessage bridge for window.storage & window.openGravityAI inside HTML/React artifacts
+  useEffect(() => {
+    const onMessage = async (ev: MessageEvent) => {
+      const msg = ev.data;
+      if (!msg || msg.channel !== 'opengravity-artifact') return;
+      const targetWin = ev.source as Window | null;
+      const reply = (ok: boolean, data?: any, error?: string) => {
+        targetWin?.postMessage(
+          { channel: 'opengravity-artifact-res', reqId: msg.reqId, ok, data, error },
+          '*'
+        );
+      };
+      try {
+        const aid = String(msg.artifactId || active?.id || 'default');
+        if (msg.op === 'storage:get') {
+          reply(true, await window.openGravity.artifactStorageGet(aid, String(msg.payload?.key || '')));
+        } else if (msg.op === 'storage:set') {
+          reply(
+            true,
+            await window.openGravity.artifactStorageSet(
+              aid,
+              String(msg.payload?.key || ''),
+              String(msg.payload?.value ?? '')
+            )
+          );
+        } else if (msg.op === 'storage:delete') {
+          reply(true, await window.openGravity.artifactStorageDelete(aid, String(msg.payload?.key || '')));
+        } else if (msg.op === 'storage:list') {
+          reply(true, await window.openGravity.artifactStorageList(aid, String(msg.payload?.prefix || '')));
+        } else if (msg.op === 'ai:complete') {
+          const out = await window.openGravity.artifactAiComplete({
+            prompt: String(msg.payload?.prompt || ''),
+            model: activeModel,
+          });
+          reply(true, out);
+        }
+      } catch (err: any) {
+        reply(false, undefined, err?.message || String(err));
+      }
+    };
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, [active?.id, activeModel]);
+
+  const buildArtifactHtml = (includeBridge: boolean) => {
     if (!active) return '';
+    const bridgeTag = includeBridge ? buildBridgeScript(active.id) : '';
     if (active.type === 'html') {
       if (active.content.toLowerCase().includes('<html')) {
-        return active.content;
+        if (!bridgeTag) return active.content;
+        return active.content.replace(/<head[^>]*>/i, (m) => `${m}\n${bridgeTag}`);
       }
       return `<!doctype html>
 <html>
 <head>
 <meta charset="utf-8" />
+${bridgeTag}
 <script src="https://cdn.tailwindcss.com"></script>
 <style>body{font-family:Inter,system-ui,sans-serif;padding:20px;background:#ffffff;color:#141413;}</style>
 </head>
@@ -93,6 +187,7 @@ export const ArtifactPanel: React.FC<ArtifactPanelProps> = ({
 <html>
 <head>
 <meta charset="utf-8" />
+${bridgeTag}
 <script src="https://cdn.tailwindcss.com"></script>
 <script crossorigin src="https://unpkg.com/react@18/umd/react.development.js"></script>
 <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
@@ -112,7 +207,9 @@ ReactDOM.createRoot(document.getElementById('root')).render(React.createElement(
     }
 
     return '';
-  }, [active]);
+  };
+
+  const iframeSrcDoc = useMemo(() => buildArtifactHtml(true), [active]);
 
   if (!active) return null;
 
@@ -140,6 +237,64 @@ ReactDOM.createRoot(document.getElementById('root')).render(React.createElement(
   };
 
   const canVisualPreview = ['html', 'react', 'svg', 'mermaid', 'markdown'].includes(active.type);
+  const sandboxLang: 'javascript' | 'python' | null =
+    active.type === 'code'
+      ? active.language?.toLowerCase().includes('py')
+        ? 'python'
+        : active.language?.toLowerCase().includes('js') || active.language?.toLowerCase().includes('javascript')
+        ? 'javascript'
+        : null
+      : null;
+
+  const handleExportStandalone = async () => {
+    setShowShareMenu(false);
+    const html = canVisualPreview
+      ? active.type === 'markdown'
+        ? `<!doctype html><html><body style="font-family:system-ui;max-width:760px;margin:40px auto;padding:0 20px">${marked.parse(active.content)}</body></html>`
+        : buildArtifactHtml(false)
+      : `<!doctype html><html><body><pre>${active.content.replace(/</g, '&lt;')}</pre></body></html>`;
+    const slug = active.title.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+    const saved = await window.openGravity.artifactExportStandalone({
+      defaultName: `${slug}.html`,
+      html,
+    });
+    if (saved) onNotify?.('success', 'Exported standalone HTML', saved);
+  };
+
+  const handlePublishGist = async () => {
+    setShowShareMenu(false);
+    setPublishing(true);
+    try {
+      const ext =
+        active.type === 'html'
+          ? 'html'
+          : active.type === 'react'
+          ? 'tsx'
+          : active.type === 'svg'
+          ? 'svg'
+          : active.type === 'mermaid'
+          ? 'mmd'
+          : active.type === 'markdown'
+          ? 'md'
+          : active.language || 'txt';
+      const filename = `${active.title.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.${ext}`;
+      const res = await window.openGravity.artifactPublishGist({
+        filename,
+        content: active.content,
+        description: `${active.title} — Created in OpenGravity`,
+        isPublic: false,
+      });
+      if (res?.url) {
+        await navigator.clipboard.writeText(res.url);
+        onNotify?.('success', 'Published secret Gist (URL copied)', res.url);
+        window.openGravity.openExternalUrl(res.url);
+      } else {
+        onNotify?.('error', 'Publish failed', res?.error || 'Check GitHub Gist token in Settings');
+      }
+    } finally {
+      setPublishing(false);
+    }
+  };
 
   return (
     <aside
@@ -228,6 +383,51 @@ ReactDOM.createRoot(document.getElementById('root')).render(React.createElement(
             )}
           </div>
 
+          {sandboxLang && onRunInSandbox && (
+            <button
+              type="button"
+              onClick={() => onRunInSandbox(sandboxLang, active.content)}
+              aria-label="Run artifact code in sandbox"
+              className="inline-flex items-center gap-1 rounded-lg border border-claude-border px-2 py-1 text-xs text-claude-accent hover:bg-claude-surfaceHover"
+            >
+              <TerminalSquare className="h-3.5 w-3.5" />
+              Run
+            </button>
+          )}
+          <div className="relative">
+            <button
+              type="button"
+              disabled={publishing}
+              onClick={() => setShowShareMenu((v) => !v)}
+              aria-label="Share or publish artifact"
+              className="rounded-lg p-1.5 text-claude-textMuted hover:bg-claude-surfaceHover hover:text-claude-text"
+            >
+              <Share2 className="h-4 w-4" />
+            </button>
+            {showShareMenu && (
+              <>
+                <div className="fixed inset-0 z-40" onClick={() => setShowShareMenu(false)} />
+                <div className="absolute right-0 top-full z-50 mt-1 w-52 rounded-xl border border-claude-borderStrong bg-claude-sidebar p-1.5 text-xs shadow-xl">
+                  <button
+                    type="button"
+                    onClick={handleExportStandalone}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-claude-textSecondary hover:bg-claude-surfaceHover hover:text-claude-text"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    Export Standalone HTML
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handlePublishGist}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-claude-textSecondary hover:bg-claude-surfaceHover hover:text-claude-text"
+                  >
+                    <Globe className="h-3.5 w-3.5 text-claude-accent" />
+                    Publish to GitHub Gist
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
           <button
             type="button"
             onClick={() => setReloadNonce((n) => n + 1)}
@@ -328,6 +528,7 @@ ReactDOM.createRoot(document.getElementById('root')).render(React.createElement(
             />
           ) : (
             <iframe
+              ref={iframeRef}
               key={`${active.id}-${reloadNonce}`}
               title={active.title}
               sandbox="allow-scripts"

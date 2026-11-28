@@ -23,6 +23,7 @@ export const SAFE_READONLY_TOOLS = new Set([
   'web_search',
   'manage_tasks',
   'delegate_subagent',
+  'browser_read_page',
 ]);
 
 export const HARNESS_TOOL_DEFINITIONS = [
@@ -185,6 +186,61 @@ export const HARNESS_TOOL_DEFINITIONS = [
         task: { type: 'string', description: 'Clear self-contained prompt/task for the subagent' },
       },
       required: ['role', 'task'],
+    },
+  },
+  {
+    name: 'run_code',
+    description:
+      'Execute JavaScript (Node) or Python 3 code inside an isolated temporary sandbox directory without access to secrets. Captures stdout, stderr, and generated PNG/SVG charts.',
+    input_schema: {
+      type: 'object',
+      properties: {
+        language: { type: 'string', enum: ['javascript', 'python'], description: 'Runtime language' },
+        code: { type: 'string', description: 'Self-contained script source code to run' },
+      },
+      required: ['language', 'code'],
+    },
+  },
+  {
+    name: 'browser_navigate',
+    description: 'Open or navigate the embedded OpenGravity Browser Pane to a public http(s) URL.',
+    input_schema: {
+      type: 'object',
+      properties: {
+        url: { type: 'string', description: 'Target HTTP(S) URL' },
+      },
+      required: ['url'],
+    },
+  },
+  {
+    name: 'browser_read_page',
+    description: 'Read the current URL, page title, and visible text content of the active Browser Pane tab.',
+    input_schema: {
+      type: 'object',
+      properties: {},
+    },
+  },
+  {
+    name: 'browser_click',
+    description: 'Click an element in the active Browser Pane by CSS selector.',
+    input_schema: {
+      type: 'object',
+      properties: {
+        selector: { type: 'string', description: 'CSS selector of element to click' },
+      },
+      required: ['selector'],
+    },
+  },
+  {
+    name: 'browser_type',
+    description: 'Focus an input/textarea in the active Browser Pane and set/type text into it.',
+    input_schema: {
+      type: 'object',
+      properties: {
+        selector: { type: 'string', description: 'CSS selector of input/textarea' },
+        text: { type: 'string', description: 'Text to type into the field' },
+      },
+      required: ['selector', 'text'],
     },
   },
 ];

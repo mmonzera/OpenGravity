@@ -1,8 +1,9 @@
 import React, { useState } from 'react';
-import { Check, Copy, Pencil, RotateCcw, Sparkles, ThumbsDown, ThumbsUp } from 'lucide-react';
+import { Check, Copy, Pencil, RotateCcw, Sparkles, ThumbsDown, ThumbsUp, Volume2, VolumeX } from 'lucide-react';
 import { ChatMessage } from '../types';
 import { SiblingBranchInfo } from '../utils/conversationTree';
 import { BranchSwitcher } from './BranchSwitcher';
+import { speakText, stopSpeaking } from '../utils/voice';
 
 interface MessageActionsProps {
   message: ChatMessage;
@@ -12,6 +13,7 @@ interface MessageActionsProps {
   onRetry?: () => void;
   onEdit?: () => void;
   onFeedback?: (feedback: 'up' | 'down' | null) => void;
+  voiceLanguage?: string;
 }
 
 export const MessageActions: React.FC<MessageActionsProps> = ({
@@ -22,8 +24,20 @@ export const MessageActions: React.FC<MessageActionsProps> = ({
   onRetry,
   onEdit,
   onFeedback,
+  voiceLanguage,
 }) => {
   const [copied, setCopied] = useState(false);
+  const [speaking, setSpeaking] = useState(false);
+
+  const handleToggleSpeak = () => {
+    if (speaking) {
+      stopSpeaking();
+      setSpeaking(false);
+      return;
+    }
+    const ok = speakText(message.content || '', voiceLanguage, () => setSpeaking(false));
+    if (ok) setSpeaking(true);
+  };
 
   const handleCopy = async () => {
     await navigator.clipboard.writeText(message.content || '');
@@ -74,6 +88,17 @@ export const MessageActions: React.FC<MessageActionsProps> = ({
           className="rounded-lg p-1.5 text-claude-textMuted transition hover:bg-claude-surfaceHover hover:text-claude-text"
         >
           {copied ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
+        </button>
+
+        <button
+          type="button"
+          onClick={handleToggleSpeak}
+          aria-label={speaking ? 'Stop reading aloud' : 'Read response aloud'}
+          className={`rounded-lg p-1.5 transition hover:bg-claude-surfaceHover ${
+            speaking ? 'text-claude-accent' : 'text-claude-textMuted hover:text-claude-text'
+          }`}
+        >
+          {speaking ? <VolumeX className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5" />}
         </button>
 
         {onFeedback && (

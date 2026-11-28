@@ -1,4 +1,4 @@
-import { app, BrowserWindow, globalShortcut, ipcMain, dialog, screen, Menu } from 'electron';
+import { app, BrowserWindow, globalShortcut, ipcMain, dialog, screen, Menu, Tray, nativeImage, Notification, shell } from 'electron';
 import * as path from 'path';
 import * as fs from 'fs';
 import { StorageManager } from './storage';
@@ -13,9 +13,16 @@ import { fixPlatformPath } from './platform-env';
 import { UpdaterService } from './updater';
 import { SchedulerService } from './scheduler-service';
 import { listWorkspaceFiles, parseFileFromBuffer, parseFileFromPath } from './doc-parser';
+import { runSandboxCode } from './sandbox-runner';
 
 let mainWindow: BrowserWindow | null = null;
 let spotlightWindow: BrowserWindow | null = null;
+let tray: Tray | null = null;
+let isQuitting = false;
+const pendingBrowserCmds = new Map<
+  string,
+  { resolve: (res: { ok: boolean; output: string; imageDataUrl?: string }) => void; timer: NodeJS.Timeout }
+>();
 
 let storage: StorageManager;
 let harness: HarnessEngine;
@@ -69,13 +76,93 @@ function createMainWindow() {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: false,
+      webviewTag: true,
     },
   });
 
   loadAppWindow(mainWindow);
 
+  mainWindow.on('close', (e) => {
+    if (!isQuitting && storage?.getSettings()?.minimizeToTray) {
+      e.preventDefault();
+      mainWindow?.hide();
+    }
+  });
+
   mainWindow.on('closed', () => {
     mainWindow = null;
+  });
+}
+
+function setupSystemTray() {
+  if (tray) return;
+  try {
+    const iconPath = getAppIconPath();
+    const img = iconPath
+      ? nativeImage.createFromPath(iconPath).resize({ width: 16, height: 16 })
+      : nativeImage.createEmpty();
+    tray = new Tray(img);
+    tray.setToolTip('OpenGravity');
+
+    const restoreWindow = () => {
+      if (!mainWindow) createMainWindow();
+      if (mainWindow) {
+        if (mainWindow.isMinimized()) mainWindow.restore();
+        mainWindow.show();
+        mainWindow.focus();
+      }
+    };
+
+    const menu = Menu.buildFromTemplate([
+      { label: 'Show OpenGravity', click: restoreWindow },
+      {
+        label: 'New Chat',
+        click: () => {
+          restoreWindow();
+          mainWindow?.webContents.send('tray:action', 'new-chat');
+        },
+      },
+      { label: 'Quick Launcher', click: () => toggleSpotlight() },
+      {
+        label: 'Check for Updates...',
+        click: () => {
+          updater?.checkForUpdates();
+        },
+      },
+      { type: 'separator' },
+      {
+        label: 'Quit OpenGravity',
+        click: () => {
+          isQuitting = true;
+          app.quit();
+        },
+      },
+    ]);
+
+    tray.setContextMenu(menu);
+    tray.on('click', restoreWindow);
+  } catch (err) {
+    console.warn('Could not initialize system tray:', err);
+  }
+}
+
+async function dispatchBrowserCommand(cmd: {
+  action: 'navigate' | 'read_page' | 'click' | 'type';
+  url?: string;
+  selector?: string;
+  text?: string;
+}): Promise<{ ok: boolean; output: string; imageDataUrl?: string }> {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    return { ok: false, output: 'Main window is closed.' };
+  }
+  const requestId = `bcmd-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      pendingBrowserCmds.delete(requestId);
+      resolve({ ok: false, output: 'Browser Pane command timed out after 15s.' });
+    }, 15000);
+    pendingBrowserCmds.set(requestId, { resolve, timer });
+    mainWindow!.webContents.send('browser:agent-command', { requestId, ...cmd });
   });
 }
 
@@ -455,6 +542,163 @@ function registerIpcHandlers() {
   ipcMain.handle('updater:check', () => updater.checkForUpdates());
   ipcMain.handle('updater:download', () => updater.downloadUpdate());
   ipcMain.handle('updater:install', () => updater.installAndRestart());
+
+  // Wave 3: Code Execution Sandbox
+  ipcMain.handle('sandbox:run', (_, payload) => runSandboxCode(payload));
+
+  // Wave 3: Whisper-compatible HTTP STT
+  ipcMain.handle(
+    'voice:transcribe',
+    async (
+      _,
+      { audioBase64, mimeType, language }: { audioBase64: string; mimeType?: string; language?: string }
+    ) => {
+      try {
+        const settings = storage.getSettings();
+        const sttUrl =
+          settings?.voiceSttUrl?.trim() || 'https://api.openai.com/v1/audio/transcriptions';
+        const apiKey =
+          settings?.voiceSttApiKey?.trim() || settings?.providers?.openai?.apiKey?.trim() || '';
+        const model = settings?.voiceSttModel?.trim() || 'whisper-1';
+
+        if (!apiKey && sttUrl.includes('openai.com')) {
+          return {
+            text: '',
+            error: 'Set OpenAI API key or custom Whisper STT URL/key in Settings > Capabilities.',
+          };
+        }
+
+        const buf = Buffer.from(audioBase64 || '', 'base64');
+        const ext = (mimeType || '').includes('mp4') ? 'm4a' : 'webm';
+        const form = new FormData();
+        form.append('file', new Blob([buf], { type: mimeType || 'audio/webm' }), `speech.${ext}`);
+        form.append('model', model);
+        if (language) {
+          form.append('language', language.split('-')[0]);
+        }
+
+        const headers: Record<string, string> = {};
+        if (apiKey) headers['Authorization'] = `Bearer ${apiKey}`;
+
+        const res = await fetch(sttUrl, {
+          method: 'POST',
+          headers,
+          body: form,
+          signal: AbortSignal.timeout(30000),
+        });
+        if (!res.ok) {
+          const errTxt = await res.text();
+          return { text: '', error: `STT Error (${res.status}): ${errTxt.slice(0, 200)}` };
+        }
+        const json: any = await res.json();
+        return { text: String(json?.text || '').trim() };
+      } catch (err: any) {
+        return { text: '', error: err?.message || String(err) };
+      }
+    }
+  );
+
+  // Wave 3: Artifact KV Storage, In-Artifact AI, Standalone Export & Gist Publish
+  ipcMain.handle('artifact:storage-get', (_, { artifactId, key }) =>
+    storage.artifactStorageGet(artifactId, key)
+  );
+  ipcMain.handle('artifact:storage-set', (_, { artifactId, key, value }) =>
+    storage.artifactStorageSet(artifactId, key, value)
+  );
+  ipcMain.handle('artifact:storage-delete', (_, { artifactId, key }) =>
+    storage.artifactStorageDelete(artifactId, key)
+  );
+  ipcMain.handle('artifact:storage-list', (_, { artifactId, prefix }) =>
+    storage.artifactStorageList(artifactId, prefix)
+  );
+  ipcMain.handle('artifact:ai-complete', (_, { prompt, model }) =>
+    bridge.runUtilityPrompt(prompt, model)
+  );
+  ipcMain.handle('artifact:export-standalone', async (_, { defaultName, html }) => {
+    const res = await dialog.showSaveDialog({
+      defaultPath: defaultName || 'artifact-app.html',
+      filters: [{ name: 'HTML App', extensions: ['html'] }],
+    });
+    if (res.canceled || !res.filePath) return null;
+    fs.writeFileSync(res.filePath, html, 'utf-8');
+    return res.filePath;
+  });
+  ipcMain.handle(
+    'artifact:publish-gist',
+    async (
+      _,
+      { filename, content, description, isPublic }: { filename: string; content: string; description?: string; isPublic?: boolean }
+    ) => {
+      const token = storage.getSettings()?.githubGistToken?.trim();
+      if (!token) {
+        return { error: 'GitHub Personal Access Token (gist scope) not set in Settings > Capabilities.' };
+      }
+      try {
+        const res = await fetch('https://api.github.com/gists', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+            Accept: 'application/vnd.github+json',
+            'User-Agent': 'OpenGravity',
+          },
+          body: JSON.stringify({
+            description: description || 'Published from OpenGravity',
+            public: Boolean(isPublic),
+            files: {
+              [filename || 'artifact.html']: { content: String(content || '') },
+            },
+          }),
+          signal: AbortSignal.timeout(15000),
+        });
+        const json: any = await res.json();
+        if (!res.ok) {
+          return { error: json?.message || `GitHub API returned ${res.status}` };
+        }
+        return { url: json.html_url, id: json.id };
+      } catch (err: any) {
+        return { error: err?.message || String(err) };
+      }
+    }
+  );
+
+  // Wave 3: Notifications, External Links, & Embedded Browser Agent Result
+  ipcMain.handle('notify:desktop', (_, { title, body }) => {
+    try {
+      if (Notification.isSupported()) {
+        const n = new Notification({ title: String(title || 'OpenGravity'), body: String(body || '') });
+        n.on('click', () => {
+          if (mainWindow) {
+            if (mainWindow.isMinimized()) mainWindow.restore();
+            mainWindow.show();
+            mainWindow.focus();
+          }
+        });
+        n.show();
+        return true;
+      }
+    } catch {}
+    return false;
+  });
+  ipcMain.handle('shell:open-external', async (_, url: string) => {
+    try {
+      const parsed = new URL(String(url || ''));
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        await shell.openExternal(parsed.toString());
+        return true;
+      }
+    } catch {}
+    return false;
+  });
+  ipcMain.handle('browser:agent-result', (_, result: { requestId: string; ok: boolean; output: string; imageDataUrl?: string }) => {
+    const entry = pendingBrowserCmds.get(result.requestId);
+    if (entry) {
+      pendingBrowserCmds.delete(result.requestId);
+      clearTimeout(entry.timer);
+      entry.resolve({ ok: result.ok, output: result.output, imageDataUrl: result.imageDataUrl });
+    }
+    return true;
+  });
 }
 
 function registerGlobalShortcut(shortcut: string) {
@@ -487,7 +731,8 @@ app.whenReady().then(async () => {
     memoryService,
     skillRegistry,
     webTools,
-    promptComposer
+    promptComposer,
+    dispatchBrowserCommand
   );
   updater = new UpdaterService(() => [mainWindow, spotlightWindow]);
   scheduler = new SchedulerService(storage, bridge, () => [mainWindow, spotlightWindow]);
@@ -515,6 +760,7 @@ app.whenReady().then(async () => {
           skillsCount: skills.length,
           scheduledTasksCount: scheduledTasks.length,
           usageTotalTurns: usageSummary.totalTurns,
+          sandboxReady: true,
           migrationInfo: storage.getMigrationInfo(),
         },
         null,
@@ -528,6 +774,7 @@ app.whenReady().then(async () => {
 
   createMainWindow();
   createSpotlightWindow();
+  setupSystemTray();
   scheduler.start();
 
   const settings = storage.getSettings();
@@ -549,10 +796,16 @@ app.whenReady().then(async () => {
   });
 });
 
+app.on('before-quit', () => {
+  isQuitting = true;
+});
+
 app.on('will-quit', () => {
   globalShortcut.unregisterAll();
   scheduler?.stop();
   mcpHost?.disconnectAll();
+  tray?.destroy();
+  tray = null;
   storage?.close();
 });
 

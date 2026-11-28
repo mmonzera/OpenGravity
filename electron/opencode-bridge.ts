@@ -10,6 +10,14 @@ import { SkillRegistry } from './skill-registry';
 import { WebTools } from './web-tools';
 import { PromptComposer } from './prompt-composer';
 import { getDefaultOpenCodeBinary } from './platform-env';
+import { runSandboxCode } from './sandbox-runner';
+
+export interface BrowserAgentBridgeCmd {
+  action: 'navigate' | 'read_page' | 'click' | 'type';
+  url?: string;
+  selector?: string;
+  text?: string;
+}
 
 export type ThinkingLevel = 'off' | 'low' | 'med' | 'high';
 
@@ -67,7 +75,10 @@ export class OpenCodeBridge {
     private memoryService: MemoryService,
     private skillRegistry: SkillRegistry,
     private webTools: WebTools,
-    private promptComposer: PromptComposer
+    private promptComposer: PromptComposer,
+    private browserDispatcher?: (
+      cmd: BrowserAgentBridgeCmd
+    ) => Promise<{ ok: boolean; output: string; imageDataUrl?: string }>
   ) {}
 
   getOpenCodeBinaryPath(): string {
@@ -964,6 +975,54 @@ export class OpenCodeBridge {
               },
             });
             resultOutput = errMsg;
+          }
+        } else if (call.name === 'run_code') {
+          const lang = parsedArgs.language === 'python' ? 'python' : 'javascript';
+          const sbRes = await runSandboxCode({
+            language: lang,
+            code: String(parsedArgs.code || ''),
+          });
+          ok = sbRes.success;
+          resultOutput = [
+            `[Sandbox: ${sbRes.language} • exit=${sbRes.exitCode} • ${sbRes.durationMs}ms]`,
+            sbRes.stdout ? `STDOUT:\n${sbRes.stdout}` : '',
+            sbRes.stderr ? `STDERR:\n${sbRes.stderr}` : '',
+            sbRes.images?.length
+              ? `Generated ${sbRes.images.length} visual output(s): ${sbRes.images.map((i) => i.name).join(', ')}`
+              : '',
+          ]
+            .filter(Boolean)
+            .join('\n\n');
+          if (sbRes.images?.[0]?.dataUrl) {
+            resultImage = sbRes.images[0].dataUrl;
+          }
+        } else if (
+          call.name === 'browser_navigate' ||
+          call.name === 'browser_read_page' ||
+          call.name === 'browser_click' ||
+          call.name === 'browser_type'
+        ) {
+          if (!this.browserDispatcher) {
+            ok = false;
+            resultOutput = 'Embedded browser bridge is not available.';
+          } else {
+            const actionMap: Record<string, BrowserAgentBridgeCmd['action']> = {
+              browser_navigate: 'navigate',
+              browser_read_page: 'read_page',
+              browser_click: 'click',
+              browser_type: 'type',
+            };
+            const bRes = await this.browserDispatcher({
+              action: actionMap[call.name],
+              url: parsedArgs.url ? String(parsedArgs.url) : undefined,
+              selector: parsedArgs.selector ? String(parsedArgs.selector) : undefined,
+              text: parsedArgs.text !== undefined ? String(parsedArgs.text) : undefined,
+            });
+            ok = bRes.ok;
+            resultOutput = bRes.output;
+            if (bRes.imageDataUrl) {
+              resultImage = bRes.imageDataUrl;
+            }
           }
         } else if (call.name === 'web_search') {
           try {

@@ -88,6 +88,14 @@ export const DEFAULT_SETTINGS = {
   autoApproveSafeTools: true,
   autoCheckUpdates: true,
   autoCompactContext: true,
+  minimizeToTray: false,
+  desktopNotifications: true,
+  voiceLanguage: 'id-ID',
+  voiceAutoSpeak: false,
+  voiceSttUrl: '',
+  voiceSttApiKey: '',
+  voiceSttModel: 'whisper-1',
+  githubGistToken: '',
   memoryEnabled: true,
   autoExtractMemory: true,
   disabledSkills: [] as string[],
@@ -339,6 +347,14 @@ export class StorageManager {
         created_at INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS idx_usage_created ON usage_logs(created_at DESC);
+
+      CREATE TABLE IF NOT EXISTS artifact_kv_storage (
+        artifact_id TEXT NOT NULL,
+        key TEXT NOT NULL,
+        value TEXT NOT NULL,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (artifact_id, key)
+      );
     `);
 
     this.ensureColumn('conversations', 'research_mode', 'INTEGER DEFAULT 0');
@@ -846,6 +862,51 @@ export class StorageManager {
   clearUsageLogs() {
     this.run(`DELETE FROM usage_logs`);
     return this.getUsageSummary();
+  }
+
+  // Persistent KV Storage for Artifacts (Wave 3)
+  artifactStorageGet(artifactId: string, key: string): string | null {
+    const row = this.get(
+      `SELECT value FROM artifact_kv_storage WHERE artifact_id = ? AND key = ?`,
+      [artifactId, key]
+    );
+    return row ? String(row.value) : null;
+  }
+
+  artifactStorageSet(artifactId: string, key: string, value: string): boolean {
+    this.run(
+      `INSERT OR REPLACE INTO artifact_kv_storage (artifact_id, key, value, updated_at) VALUES (?, ?, ?, ?)`,
+      [artifactId, key, String(value ?? ''), Date.now()]
+    );
+    return true;
+  }
+
+  artifactStorageDelete(artifactId: string, key: string): boolean {
+    this.run(`DELETE FROM artifact_kv_storage WHERE artifact_id = ? AND key = ?`, [
+      artifactId,
+      key,
+    ]);
+    return true;
+  }
+
+  artifactStorageList(
+    artifactId: string,
+    prefix = ''
+  ): Array<{ key: string; value: string; updatedAt: number }> {
+    const rows = prefix
+      ? this.all(
+          `SELECT key, value, updated_at AS updatedAt FROM artifact_kv_storage WHERE artifact_id = ? AND key LIKE ? ORDER BY key ASC`,
+          [artifactId, `${prefix}%`]
+        )
+      : this.all(
+          `SELECT key, value, updated_at AS updatedAt FROM artifact_kv_storage WHERE artifact_id = ? ORDER BY key ASC`,
+          [artifactId]
+        );
+    return rows.map((r) => ({
+      key: String(r.key),
+      value: String(r.value),
+      updatedAt: Number(r.updatedAt),
+    }));
   }
 }
 
