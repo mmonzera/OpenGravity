@@ -21,6 +21,7 @@ export interface UpdateState {
   currentVersion: string;
   latestVersion?: string;
   releaseNotes?: string;
+  releaseDate?: string;
   releaseUrl?: string;
   assetName?: string;
   downloadUrl?: string;
@@ -160,12 +161,28 @@ export class UpdaterService {
       this.setState({ status: 'checking', error: undefined });
     });
 
-    autoUpdater.on('update-available', (info) => {
+    autoUpdater.on('update-available', (info: any) => {
       if (this.state.mode !== 'auto-updater') return;
+      const notes =
+        typeof info.releaseNotes === 'string'
+          ? info.releaseNotes
+          : Array.isArray(info.releaseNotes)
+          ? info.releaseNotes
+              .map((n: any) => n?.note || '')
+              .filter(Boolean)
+              .join('\n\n')
+          : undefined;
+      const firstFileSize =
+        Array.isArray(info.files) && typeof info.files[0]?.size === 'number'
+          ? info.files[0].size
+          : undefined;
       this.setState({
         status: 'available',
         latestVersion: info.version,
-        releaseNotes: typeof info.releaseNotes === 'string' ? info.releaseNotes : undefined,
+        releaseNotes: notes || undefined,
+        releaseDate: typeof info.releaseDate === 'string' ? info.releaseDate : undefined,
+        totalBytes: firstFileSize ?? this.state.totalBytes,
+        releaseUrl: `https://github.com/mmonzera/OpenGravity/releases/tag/v${info.version}`,
         checkedAt: Date.now(),
         error: undefined,
       });
@@ -271,7 +288,8 @@ export class UpdaterService {
           status: 'available',
           mode: fallbackMode,
           latestVersion: tag,
-          releaseNotes: typeof rel.body === 'string' ? rel.body.slice(0, 1500) : undefined,
+          releaseNotes: typeof rel.body === 'string' ? rel.body.slice(0, 6000) : undefined,
+          releaseDate: rel.published_at || rel.created_at || undefined,
           releaseUrl: rel.html_url,
           assetName: matched.name,
           downloadUrl: matched.browser_download_url,

@@ -411,3 +411,87 @@ html.light .claude-prose a {
     scroll-behavior: auto !important;
   }
 }
+
+/* Software Update Release Notes Card */
+.og-release-notes {
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: rgb(var(--text-secondary));
+}
+.og-release-notes h1,
+.og-release-notes h2,
+.og-release-notes h3,
+.og-release-notes h4 {
+  font-size: 13px;
+  font-weight: 600;
+  color: rgb(var(--text-primary));
+  margin: 0 0 8px 0;
+}
+.og-release-notes h1:not(:first-child),
+.og-release-notes h2:not(:first-child),
+.og-release-notes h3:not(:first-child) {
+  margin-top: 12px;
+}
+.og-release-notes p {
+  margin: 4px 0;
+}
+.og-release-notes strong {
+  font-weight: 600;
+  color: rgb(var(--text-primary));
+}
+.og-release-notes ul {
+  list-style: none;
+  margin: 4px 0 6px 0;
+  padding: 0;
+}
+.og-release-notes > ul > li,
+.og-release-notes > div > ul > li {
+  position: relative;
+  padding-left: 16px;
+  margin-top: 6px;
+}
+.og-release-notes > ul > li::before,
+.og-release-notes > div > ul > li::before {
+  content: '';
+  position: absolute;
+  left: 3px;
+  top: 7px;
+  width: 5px;
+  height: 5px;
+  border-radius: 9999px;
+  background-color: #7c5cff;
+}
+.og-release-notes ul ul {
+  margin: 4px 0 4px 2px;
+  padding-left: 14px;
+}
+.og-release-notes ul ul > li {
+  position: relative;
+  padding-left: 14px;
+  margin-top: 4px;
+  color: rgb(var(--text-secondary));
+}
+.og-release-notes ul ul > li::before {
+  content: '';
+  position: absolute;
+  left: 2px;
+  top: 7px;
+  width: 5px;
+  height: 5px;
+  border-radius: 9999px;
+  border: 1.25px solid rgb(var(--text-muted));
+  background: transparent;
+}
+.og-release-notes code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 11px;
+  padding: 1px 5px;
+  border-radius: 5px;
+  border: 1px solid var(--border-strong);
+  background: rgb(var(--bg-surface-hover) / 0.55);
+  color: rgb(var(--text-primary));
+}
+.og-release-notes a {
+  color: #7c5cff;
+  text-decoration: underline;
+}

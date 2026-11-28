@@ -35,7 +35,8 @@ interface ProjectsViewProps {
   projects: Project[];
   selectedProjectId: string | null;
   conversations: Conversation[];
-  createDialogTrigger?: number;
+  createDialogOpen?: boolean;
+  onConsumeCreateDialog?: () => void;
   models: ModelOption[];
   selectedModel: string;
   onSelectModel: (modelId: string) => void;
@@ -102,7 +103,8 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
   projects,
   selectedProjectId,
   conversations,
-  createDialogTrigger = 0,
+  createDialogOpen = false,
+  onConsumeCreateDialog,
   models,
   selectedModel,
   onSelectModel,
@@ -166,13 +168,14 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
   const [openConvMenuId, setOpenConvMenuId] = useState<string | null>(null);
 
   useEffect(() => {
-    if (createDialogTrigger > 0) {
+    if (createDialogOpen) {
       setNewName('');
       setNewDesc('');
       setNewWorkspacePath('');
       setShowCreateModal(true);
+      onConsumeCreateDialog?.();
     }
-  }, [createDialogTrigger]);
+  }, [createDialogOpen]);
 
   const activeProject = useMemo(
     () => projects.find((p) => p.id === selectedProjectId) || null,

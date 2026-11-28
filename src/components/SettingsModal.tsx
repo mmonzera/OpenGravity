@@ -1,4 +1,5 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { marked } from 'marked';
 import {
   X,
   Cpu,
@@ -17,6 +18,7 @@ import {
   ArrowDownCircle,
   RefreshCw,
   BarChart3,
+  Download,
 } from 'lucide-react';
 import {
   AppInfo,
@@ -113,6 +115,50 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     migratedV1: boolean;
   } | null>(null);
   const [usageSummary, setUsageSummary] = useState<UsageSummary | null>(null);
+
+  // Software update UI states
+  const [releaseNotesTab, setReleaseNotesTab] = useState<'rendered' | 'raw'>('rendered');
+  const [showFullNotes, setShowFullNotes] = useState(false);
+
+  const renderedReleaseNotesHtml = useMemo(() => {
+    const raw = String(updateState?.releaseNotes || '').trim();
+    if (!raw) return '';
+    try {
+      return marked.parse(raw, { async: false, breaks: false, gfm: true }) as string;
+    } catch {
+      return raw;
+    }
+  }, [updateState?.releaseNotes]);
+
+  const formatReleaseSubtitle = (st: UpdateState, info: AppInfo | null) => {
+    const parts: string[] = [];
+    const dateVal = st.releaseDate || (st.checkedAt ? new Date(st.checkedAt).toISOString() : '');
+    if (dateVal) {
+      const dt = new Date(dateVal);
+      if (!Number.isNaN(dt.getTime())) {
+        parts.push(
+          `Released ${dt.toLocaleDateString('en-US', {
+            month: 'short',
+            day: 'numeric',
+            year: 'numeric',
+          })}`
+        );
+      }
+    }
+    if (typeof st.totalBytes === 'number' && st.totalBytes > 0) {
+      parts.push(`${(st.totalBytes / (1024 * 1024)).toFixed(1)} MB`);
+    }
+    if (info?.platform) {
+      const platLabel =
+        info.platform === 'win32'
+          ? 'Windows'
+          : info.platform === 'darwin'
+          ? 'macOS'
+          : info.platform;
+      parts.push(`${platLabel} ${info.arch || 'x64'}`);
+    }
+    return parts.join(' • ');
+  };
 
   useEffect(() => {
     setTab(initialTab);
@@ -393,24 +439,91 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     )}
 
                     {updateState?.status === 'available' && (
-                      <div className="space-y-2 rounded-lg border border-claude-accent/35 bg-claude-accentSoft p-3">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="font-medium text-claude-text">
-                            New version v{updateState.latestVersion} is available
-                          </span>
+                      <div className="space-y-3 rounded-2xl border border-claude-accent/35 bg-claude-accentSoft/45 p-4">
+                        <div className="flex flex-wrap items-start justify-between gap-3">
+                          <div className="flex items-start gap-2.5">
+                            <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-claude-accent/20">
+                              <span className="h-2 w-2 rounded-full bg-claude-accent" />
+                            </span>
+                            <div>
+                              <div className="text-[13px] font-semibold text-claude-text">
+                                New version v{updateState.latestVersion} is available
+                              </div>
+                              {formatReleaseSubtitle(updateState, appInfo) && (
+                                <div className="mt-0.5 text-[11px] text-claude-textMuted">
+                                  {formatReleaseSubtitle(updateState, appInfo)}
+                                </div>
+                              )}
+                            </div>
+                          </div>
                           <button
                             type="button"
                             onClick={onDownloadUpdate}
-                            className="inline-flex items-center gap-1.5 rounded-lg bg-claude-accent px-3 py-1 text-xs font-medium text-white hover:bg-claude-accentHover"
+                            className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-claude-accent px-3.5 py-2 text-xs font-medium text-white shadow-sm transition hover:bg-claude-accentHover"
                           >
-                            <ArrowDownCircle className="h-3.5 w-3.5" />
+                            <Download className="h-3.5 w-3.5" />
                             Download Update
                           </button>
                         </div>
+
                         {updateState.releaseNotes && (
-                          <pre className="max-h-28 overflow-y-auto whitespace-pre-wrap font-sans text-[11px] text-claude-textSecondary">
-                            {updateState.releaseNotes}
-                          </pre>
+                          <>
+                            <div className="border-t border-claude-border" />
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-[10.5px] font-semibold uppercase tracking-wider text-claude-textMuted">
+                                WHAT&apos;S NEW
+                              </span>
+                              <div className="inline-flex items-center rounded-lg border border-claude-border bg-claude-bg/60 p-0.5 text-[11px]">
+                                <button
+                                  type="button"
+                                  onClick={() => setReleaseNotesTab('rendered')}
+                                  className={`rounded-md px-2.5 py-0.5 transition ${
+                                    releaseNotesTab === 'rendered'
+                                      ? 'bg-claude-surface font-medium text-claude-text shadow-sm'
+                                      : 'text-claude-textMuted hover:text-claude-text'
+                                  }`}
+                                >
+                                  Rendered
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setReleaseNotesTab('raw')}
+                                  className={`rounded-md px-2.5 py-0.5 transition ${
+                                    releaseNotesTab === 'raw'
+                                      ? 'bg-claude-surface font-medium text-claude-text shadow-sm'
+                                      : 'text-claude-textMuted hover:text-claude-text'
+                                  }`}
+                                >
+                                  Raw source
+                                </button>
+                              </div>
+                            </div>
+
+                            <div
+                              className={`overflow-y-auto rounded-xl border border-claude-border bg-claude-surface p-3.5 ${
+                                showFullNotes ? 'max-h-[420px]' : 'max-h-48'
+                              }`}
+                            >
+                              {releaseNotesTab === 'rendered' ? (
+                                <div
+                                  className="og-release-notes"
+                                  dangerouslySetInnerHTML={{ __html: renderedReleaseNotesHtml }}
+                                />
+                              ) : (
+                                <pre className="whitespace-pre-wrap font-mono text-[11px] leading-relaxed text-claude-textSecondary">
+                                  {updateState.releaseNotes}
+                                </pre>
+                              )}
+                            </div>
+
+                            <button
+                              type="button"
+                              onClick={() => setShowFullNotes((v) => !v)}
+                              className="text-xs font-medium text-claude-accent hover:underline"
+                            >
+                              {showFullNotes ? 'Show less' : 'Show full release notes'}
+                            </button>
+                          </>
                         )}
                       </div>
                     )}

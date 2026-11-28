@@ -293,6 +293,7 @@ export interface UpdateState {
   currentVersion: string;
   latestVersion?: string;
   releaseNotes?: string;
+  releaseDate?: string;
   releaseUrl?: string;
   assetName?: string;
   downloadUrl?: string;

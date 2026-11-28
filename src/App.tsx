@@ -80,7 +80,7 @@ const MainWorkspace: React.FC = () => {
   const [mainView, setMainView] = useState<'chat' | 'projects-list' | 'project-detail'>('chat');
   const [viewingProjectId, setViewingProjectId] = useState<string | null>(null);
   const [draftProjectId, setDraftProjectId] = useState<string | null>(null);
-  const [createProjectTrigger, setCreateProjectTrigger] = useState(0);
+  const [createProjectOpen, setCreateProjectOpen] = useState(false);
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [models, setModels] = useState<ModelOption[]>([]);
   const [mcpServers, setMcpServers] = useState<McpServerConfig[]>([]);
@@ -1350,15 +1350,17 @@ const MainWorkspace: React.FC = () => {
           }
         }}
         onOpenProjectsList={() => {
+          setCreateProjectOpen(false);
           setMainView('projects-list');
         }}
         onOpenProjectDetail={(pid) => {
+          setCreateProjectOpen(false);
           setViewingProjectId(pid);
           setMainView('project-detail');
         }}
         onCreateNewProject={() => {
           setMainView('projects-list');
-          setCreateProjectTrigger((n) => n + 1);
+          setCreateProjectOpen(true);
         }}
         onOpenSkillsModal={() => setShowSkillsModal(true)}
         onOpenScheduledModal={() => setShowScheduledModal(true)}
@@ -1771,7 +1773,8 @@ const MainWorkspace: React.FC = () => {
             projects={projects}
             selectedProjectId={viewingProjectId}
             conversations={conversations}
-            createDialogTrigger={createProjectTrigger}
+            createDialogOpen={createProjectOpen}
+            onConsumeCreateDialog={() => setCreateProjectOpen(false)}
             models={models}
             selectedModel={selectedModel}
             onSelectModel={(mid) => setSelectedModel(mid)}
