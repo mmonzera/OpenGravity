@@ -21,6 +21,8 @@ export const SAFE_READONLY_TOOLS = new Set([
   'mcp_search_tools',
   'load_skill',
   'web_search',
+  'manage_tasks',
+  'delegate_subagent',
 ]);
 
 export const HARNESS_TOOL_DEFINITIONS = [
@@ -145,6 +147,44 @@ export const HARNESS_TOOL_DEFINITIONS = [
         },
       },
       required: ['url'],
+    },
+  },
+  {
+    name: 'manage_tasks',
+    description:
+      'Update the live Cowork task checklist displayed alongside the chat so the user can track multi-step progress.',
+    input_schema: {
+      type: 'object',
+      properties: {
+        tasks: {
+          type: 'array',
+          description: 'Full updated task list for the current workflow',
+          items: {
+            type: 'object',
+            properties: {
+              id: { type: 'string' },
+              title: { type: 'string' },
+              status: { type: 'string', enum: ['pending', 'in_progress', 'done', 'blocked'] },
+              notes: { type: 'string' },
+            },
+            required: ['title', 'status'],
+          },
+        },
+      },
+      required: ['tasks'],
+    },
+  },
+  {
+    name: 'delegate_subagent',
+    description:
+      'Spawn an isolated subagent worker to investigate a sub-question, summarize documents, or analyze code and return structured findings.',
+    input_schema: {
+      type: 'object',
+      properties: {
+        role: { type: 'string', description: 'Specialist role, e.g. Research Analyst, Code Reviewer' },
+        task: { type: 'string', description: 'Clear self-contained prompt/task for the subagent' },
+      },
+      required: ['role', 'task'],
     },
   },
 ];

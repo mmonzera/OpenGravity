@@ -30,6 +30,7 @@ export interface ModelOption {
   supportsThinking?: boolean;
   supportsVision?: boolean;
   isFree?: boolean;
+  contextWindow?: number;
 }
 
 export interface WebCitation {
@@ -74,8 +75,32 @@ export interface AttachmentItem {
   mimeType: string;
   size: number;
   dataUrl?: string; // for images / screenshots
-  textContent?: string; // for text/code files
+  textContent?: string; // for text/code/parsed doc files
   path?: string;
+  docMeta?: {
+    format: string;
+    pages?: number;
+    sheets?: number;
+    truncated?: boolean;
+  };
+}
+
+export interface CoworkTaskItem {
+  id: string;
+  title: string;
+  status: 'pending' | 'in_progress' | 'done' | 'blocked';
+  notes?: string;
+  createdAt: number;
+}
+
+export interface SubagentRunItem {
+  id: string;
+  role: string;
+  task: string;
+  status: 'running' | 'completed' | 'error';
+  output?: string;
+  startedAt: number;
+  finishedAt?: number;
 }
 
 export interface ChatMessage {
@@ -109,7 +134,11 @@ export interface Conversation {
   thinking?: ThinkingLevel;
   incognito?: boolean;
   webEnabled?: boolean;
+  researchMode?: boolean;
   autoTitled?: boolean;
+  compactedFromCount?: number;
+  tasks?: CoworkTaskItem[];
+  subagents?: SubagentRunItem[];
   messages: ChatMessage[];
   artifacts: ArtifactItem[];
   createdAt: number;
@@ -159,6 +188,7 @@ export interface SkillItem {
   description: string;
   path: string;
   enabled: boolean;
+  source?: 'opengravity' | 'opencode' | 'synced';
   content?: string;
   files?: string[];
 }
@@ -245,6 +275,66 @@ export interface UpdateState {
   error?: string;
 }
 
+export type ScheduleFrequency = 'interval' | 'daily' | 'weekly' | 'once';
+
+export interface ScheduledTaskItem {
+  id: string;
+  name: string;
+  prompt: string;
+  scheduleType: ScheduleFrequency;
+  intervalMinutes?: number;
+  timeOfDay?: string; // HH:MM
+  dayOfWeek?: number; // 0-6 (Sun=0)
+  runAt?: number;
+  projectId?: string;
+  model?: string;
+  enabled: boolean;
+  lastRunAt?: number;
+  nextRunAt: number;
+  lastConvId?: string;
+  lastStatus?: 'ok' | 'running' | 'error';
+  lastError?: string;
+  createdAt: number;
+}
+
+export interface McpRegistryEntry {
+  id: string;
+  name: string;
+  title: string;
+  description: string;
+  version: string;
+  websiteUrl?: string;
+  installType: 'npm' | 'pypi' | 'remote' | 'preset';
+  command?: string;
+  args?: string[];
+  url?: string;
+  envKeys?: Array<{ key: string; label: string; required?: boolean }>;
+}
+
+export interface UsageSummary {
+  totalTurns: number;
+  totalPromptTokens: number;
+  totalCompletionTokens: number;
+  totalTokens: number;
+  byModel: Array<{
+    model: string;
+    turns: number;
+    promptTokens: number;
+    completionTokens: number;
+    totalTokens: number;
+  }>;
+  recentLogs: Array<{
+    id: string;
+    conversationId: string;
+    model: string;
+    promptTokens: number;
+    completionTokens: number;
+    totalTokens: number;
+    durationMs: number;
+    createdAt: number;
+  }>;
+}
+
 export interface AppSettings {
   theme: ThemeMode;
   userName: string;
@@ -258,6 +348,7 @@ export interface AppSettings {
   spotlightShortcut: string;
   autoApproveSafeTools: boolean;
   autoCheckUpdates: boolean;
+  autoCompactContext?: boolean;
   memoryEnabled: boolean;
   autoExtractMemory: boolean;
   disabledSkills: string[];
@@ -280,11 +371,16 @@ export interface StreamEvent {
     | 'permission-request'
     | 'opencode-session'
     | 'citations'
+    | 'tasks-update'
+    | 'subagent-update'
+    | 'usage-logged'
     | 'done'
     | 'error';
   delta?: string;
   toolCall?: ToolCallItem;
   citations?: WebCitation[];
+  tasks?: CoworkTaskItem[];
+  subagent?: SubagentRunItem;
   sessionId?: string;
   error?: string;
 }

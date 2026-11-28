@@ -22,6 +22,8 @@ export interface SendMessagePayload {
   styleId?: string;
   incognito?: boolean;
   webEnabled?: boolean;
+  researchMode?: boolean;
+  activeTasks?: Array<{ title: string; status: string }>;
   messages: Array<{
     role: 'user' | 'assistant' | 'system';
     content: string;
@@ -179,11 +181,11 @@ export class OpenCodeBridge {
 
     const settings = this.storage.getSettings();
     const extraModels = [
-      { id: 'anthropic/claude-sonnet-4-5', label: 'Claude Sonnet 4.5 (Direct API)', provider: 'anthropic', supportsThinking: true, supportsVision: true },
-      { id: 'openai/gpt-4.1', label: 'GPT-4.1 (Direct API)', provider: 'openai', supportsVision: true },
-      { id: 'gemini/gemini-2.5-pro', label: 'Gemini 2.5 Pro (Direct API)', provider: 'gemini', supportsThinking: true, supportsVision: true },
-      { id: 'openrouter/anthropic/claude-sonnet-4.5', label: 'OpenRouter: Claude Sonnet 4.5', provider: 'openrouter', supportsThinking: true },
-      { id: 'ollama/qwen2.5-coder:14b', label: 'Ollama: Qwen 2.5 Coder 14B', provider: 'ollama' },
+      { id: 'anthropic/claude-sonnet-4-5', label: 'Claude Sonnet 4.5 (Direct API)', provider: 'anthropic', supportsThinking: true, supportsVision: true, contextWindow: 200000 },
+      { id: 'openai/gpt-4.1', label: 'GPT-4.1 (Direct API)', provider: 'openai', supportsVision: true, contextWindow: 128000 },
+      { id: 'gemini/gemini-2.5-pro', label: 'Gemini 2.5 Pro (Direct API)', provider: 'gemini', supportsThinking: true, supportsVision: true, contextWindow: 200000 },
+      { id: 'openrouter/anthropic/claude-sonnet-4.5', label: 'OpenRouter: Claude Sonnet 4.5', provider: 'openrouter', supportsThinking: true, contextWindow: 200000 },
+      { id: 'ollama/qwen2.5-coder:14b', label: 'Ollama: Qwen 2.5 Coder 14B', provider: 'ollama', contextWindow: 64000 },
     ];
     for (const em of extraModels) {
       const pCfg = settings?.providers?.[em.provider];
@@ -230,7 +232,9 @@ export class OpenCodeBridge {
       project,
       memories,
       skills,
-      webEnabled: Boolean(payload.webEnabled),
+      webEnabled: Boolean(payload.webEnabled || payload.researchMode),
+      researchMode: Boolean(payload.researchMode),
+      activeTasks: payload.activeTasks,
       agentMode: payload.agentMode,
       mcpTools,
     });
@@ -245,6 +249,23 @@ export class OpenCodeBridge {
     const isOpencodeGo = payload.model.startsWith('opencode-go/');
     const project = this.storage.getProjectById(payload.projectId);
     const workspaceDir = payload.workspacePath || project?.workspacePath || process.cwd();
+    const turnStartMs = Date.now();
+    let outputChars = 0;
+    const promptChars =
+      payload.messages.reduce(
+        (acc, m) =>
+          acc +
+          (m.content?.length || 0) +
+          (m.attachments?.reduce((a, x) => a + (x.textContent?.length || 0), 0) || 0),
+        0
+      ) + 1200;
+
+    const trackedEmit = (ev: any) => {
+      if ((ev?.type === 'text-delta' || ev?.type === 'thinking-delta') && ev?.delta) {
+        outputChars += String(ev.delta).length;
+      }
+      emit(ev);
+    };
 
     try {
       const opencodeKey = settings?.providers?.['opencode-go']?.apiKey;
@@ -252,10 +273,24 @@ export class OpenCodeBridge {
         isOpencodeGo && settings?.useOpencodeCliPrimary !== false && !opencodeKey;
 
       if (shouldUseOpencodeCli) {
-        await this.runViaOpencodeCli(payload, workspaceDir, abortCtrl.signal, emit);
+        await this.runViaOpencodeCli(payload, workspaceDir, abortCtrl.signal, trackedEmit);
       } else {
-        await this.runViaDirectApiWithHarness(payload, workspaceDir, abortCtrl.signal, emit);
+        await this.runViaDirectApiWithHarness(payload, workspaceDir, abortCtrl.signal, trackedEmit);
       }
+
+      this.storage.recordUsage({
+        conversationId: payload.conversationId,
+        model: payload.model,
+        promptTokens: Math.max(1, Math.ceil(promptChars / 4)),
+        completionTokens: Math.max(1, Math.ceil(outputChars / 4)),
+        durationMs: Date.now() - turnStartMs,
+      });
+
+      emit({
+        conversationId: payload.conversationId,
+        messageId: payload.messageId,
+        type: 'usage-logged',
+      });
 
       emit({
         conversationId: payload.conversationId,
@@ -321,6 +356,10 @@ export class OpenCodeBridge {
       if (textAtts.length) {
         promptText += '\n\n' + textAtts.join('\n\n');
       }
+    }
+
+    if (payload.researchMode) {
+      promptText = `[DEEP RESEARCH MODE ACTIVE: Investigate thoroughly across multiple angles, verify dates and primary sources, track steps with todowrite/todos when helpful, and include numbered [n] citations + Sources list.]\n\n${promptText}`;
     }
 
     const args = ['run', '--format', 'json', '--model', payload.model];
@@ -432,6 +471,49 @@ export class OpenCodeBridge {
               type: isNew ? 'tool-call-start' : 'tool-call-update',
               toolCall: tc,
             });
+
+            // Mirror OpenCode CLI todowrite & task subagent events into Cowork Panel
+            if (toolName.toLowerCase().includes('todo') && Array.isArray(tc.args?.todos)) {
+              const mappedTasks = tc.args.todos.map((td: any, idx: number) => ({
+                id: String(td.id || `oc-td-${idx}`),
+                title: String(td.content || td.title || `Task ${idx + 1}`),
+                status:
+                  td.status === 'completed' || td.status === 'done'
+                    ? 'done'
+                    : td.status === 'in_progress'
+                    ? 'in_progress'
+                    : td.status === 'blocked' || td.status === 'cancelled'
+                    ? 'blocked'
+                    : 'pending',
+                createdAt: Date.now(),
+              }));
+              emit({
+                conversationId: payload.conversationId,
+                messageId: payload.messageId,
+                type: 'tasks-update',
+                tasks: mappedTasks,
+              });
+            } else if (toolName.toLowerCase() === 'task' && (tc.args?.description || tc.args?.prompt)) {
+              emit({
+                conversationId: payload.conversationId,
+                messageId: payload.messageId,
+                type: 'subagent-update',
+                subagent: {
+                  id: callId,
+                  role: String(tc.args?.subagent_type || tc.args?.description || 'OpenCode Subagent'),
+                  task: String(tc.args?.prompt || tc.args?.description || ''),
+                  status:
+                    tc.status === 'completed'
+                      ? 'completed'
+                      : tc.status === 'error'
+                      ? 'error'
+                      : 'running',
+                  output: tc.output,
+                  startedAt: tc.startedAt,
+                  finishedAt: tc.finishedAt,
+                },
+              });
+            }
           } else if (evType === 'error' || ev.error) {
             const errMsg = ev.error?.message || ev.message || JSON.stringify(ev.error);
             reject(new Error(errMsg));
@@ -507,13 +589,14 @@ export class OpenCodeBridge {
     }
 
     const systemPrompt = this.buildSystemPrompt(payload);
+    const effectiveWebEnabled = Boolean(payload.webEnabled || payload.researchMode);
     const mcpTools = payload.agentMode !== 'chat' ? this.mcpHost.getAllConnectedTools() : [];
     const useLazyMcpRouter = mcpTools.length > 40;
     const thinkingLevel: ThinkingLevel = payload.thinking ?? settings?.defaultThinking ?? 'med';
 
-    // Filter harness tools (include web_search/web_fetch if webEnabled or harness active)
+    // Filter harness tools (include web_search/web_fetch if webEnabled or researchMode or harness active)
     const activeHarnessTools = HARNESS_TOOL_DEFINITIONS.filter((t) => {
-      if ((t.name === 'web_search' || t.name === 'web_fetch') && !payload.webEnabled && payload.agentMode === 'chat') {
+      if ((t.name === 'web_search' || t.name === 'web_fetch') && !effectiveWebEnabled && payload.agentMode === 'chat') {
         return false;
       }
       return true;
@@ -566,10 +649,17 @@ export class OpenCodeBridge {
             }))
         : [];
 
-    const includeTools = payload.agentMode !== 'chat' || payload.webEnabled;
+    const includeTools = payload.agentMode !== 'chat' || effectiveWebEnabled;
     const harnessDefsToSend =
-      payload.agentMode === 'chat' && payload.webEnabled
-        ? activeHarnessTools.filter((t) => t.name === 'web_search' || t.name === 'web_fetch' || t.name === 'load_skill')
+      payload.agentMode === 'chat' && effectiveWebEnabled
+        ? activeHarnessTools.filter(
+            (t) =>
+              t.name === 'web_search' ||
+              t.name === 'web_fetch' ||
+              t.name === 'load_skill' ||
+              t.name === 'manage_tasks' ||
+              t.name === 'delegate_subagent'
+          )
         : activeHarnessTools;
 
     const openAiTools = includeTools
@@ -606,8 +696,9 @@ export class OpenCodeBridge {
 
     const collectedCitations: Array<{ index: number; title: string; url: string; domain: string; snippet?: string }> = [];
     const project = this.storage.getProjectById(payload.projectId);
+    const maxSteps = payload.researchMode ? 14 : 8;
 
-    for (let step = 0; step < 8; step++) {
+    for (let step = 0; step < maxSteps; step++) {
       if (signal.aborted) break;
 
       let assistantText = '';
@@ -809,6 +900,71 @@ export class OpenCodeBridge {
           );
           ok = loaded.found && loaded.enabled;
           resultOutput = loaded.content;
+        } else if (call.name === 'manage_tasks') {
+          const rawTasks = Array.isArray(parsedArgs.tasks) ? parsedArgs.tasks : [];
+          const normalized = rawTasks.map((t: any, idx: number) => ({
+            id: String(t.id || `task-${Date.now()}-${idx}`),
+            title: String(t.title || `Task ${idx + 1}`),
+            status: ['pending', 'in_progress', 'done', 'blocked'].includes(t.status)
+              ? t.status
+              : 'pending',
+            notes: t.notes ? String(t.notes) : undefined,
+            createdAt: Number(t.createdAt) || Date.now(),
+          }));
+          emit({
+            conversationId: payload.conversationId,
+            messageId: payload.messageId,
+            type: 'tasks-update',
+            tasks: normalized,
+          });
+          resultOutput = JSON.stringify({ updatedCount: normalized.length, tasks: normalized });
+        } else if (call.name === 'delegate_subagent') {
+          const role = String(parsedArgs.role || 'Specialist');
+          const task = String(parsedArgs.task || '');
+          const subId = `sub-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+          const startedAt = Date.now();
+          emit({
+            conversationId: payload.conversationId,
+            messageId: payload.messageId,
+            type: 'subagent-update',
+            subagent: { id: subId, role, task, status: 'running', startedAt },
+          });
+          try {
+            const subOut = await this.runSubagentTask(role, task, workspaceDir, payload.model);
+            emit({
+              conversationId: payload.conversationId,
+              messageId: payload.messageId,
+              type: 'subagent-update',
+              subagent: {
+                id: subId,
+                role,
+                task,
+                status: 'completed',
+                output: subOut,
+                startedAt,
+                finishedAt: Date.now(),
+              },
+            });
+            resultOutput = subOut || 'Subagent returned empty output.';
+          } catch (e: any) {
+            ok = false;
+            const errMsg = e?.message || String(e);
+            emit({
+              conversationId: payload.conversationId,
+              messageId: payload.messageId,
+              type: 'subagent-update',
+              subagent: {
+                id: subId,
+                role,
+                task,
+                status: 'error',
+                output: errMsg,
+                startedAt,
+                finishedAt: Date.now(),
+              },
+            });
+            resultOutput = errMsg;
+          }
         } else if (call.name === 'web_search') {
           try {
             const sr = await this.webTools.webSearch(
@@ -1295,5 +1451,31 @@ export class OpenCodeBridge {
       description: descMatch?.[1]?.replace(/^["']|["']$/g, '').trim() || description.slice(0, 160),
       instructions: cleaned,
     };
+  }
+
+  async compactConversation(transcript: string, model?: string): Promise<string> {
+    const prompt = this.promptComposer.buildCompactionPrompt(transcript);
+    const summary = await this.runUtilityPrompt(prompt, model);
+    if (summary?.trim()) return summary.trim();
+    return `## Compacted Summary\n\n${transcript.slice(-2500)}`;
+  }
+
+  async runSubagentTask(
+    role: string,
+    task: string,
+    workspacePath?: string,
+    model?: string
+  ): Promise<string> {
+    const prompt = [
+      `You are an autonomous OpenGravity Subagent acting as: ${role}.`,
+      workspacePath ? `Active Workspace Directory: ${workspacePath}` : '',
+      `Complete the delegated task below concisely, accurately, and in structured Markdown so the main agent/user can act immediately:`,
+      ``,
+      task,
+    ]
+      .filter(Boolean)
+      .join('\n');
+    const out = await this.runUtilityPrompt(prompt, model);
+    return out || 'No output returned by subagent.';
   }
 }

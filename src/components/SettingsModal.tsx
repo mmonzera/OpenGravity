@@ -16,6 +16,7 @@ import {
   Wand2,
   ArrowDownCircle,
   RefreshCw,
+  BarChart3,
 } from 'lucide-react';
 import {
   AppInfo,
@@ -26,6 +27,7 @@ import {
   SkillItem,
   StyleItem,
   UpdateState,
+  UsageSummary,
 } from '../types';
 
 export type SettingsTab =
@@ -33,6 +35,7 @@ export type SettingsTab =
   | 'capabilities'
   | 'styles'
   | 'skills'
+  | 'usage'
   | 'providers'
   | 'connectors'
   | 'developer';
@@ -106,6 +109,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     hasBackup: boolean;
     migratedV1: boolean;
   } | null>(null);
+  const [usageSummary, setUsageSummary] = useState<UsageSummary | null>(null);
 
   useEffect(() => {
     setTab(initialTab);
@@ -113,6 +117,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   useEffect(() => {
     window.openGravity.stateMigrationInfo().then(setMigrationInfo);
+    window.openGravity.usageSummary().then(setUsageSummary).catch(() => {});
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
@@ -207,6 +212,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     { id: 'capabilities', label: 'Capabilities', icon: Brain },
     { id: 'styles', label: 'Styles', icon: Paintbrush },
     { id: 'skills', label: 'Skills', icon: Sparkles },
+    { id: 'usage', label: 'Usage & Tokens', icon: BarChart3 },
     { id: 'providers', label: 'Providers', icon: KeyRound },
     { id: 'connectors', label: 'Connectors (MCP)', icon: Plug },
     { id: 'developer', label: 'Developer', icon: Cpu },
@@ -480,6 +486,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       />
                       <span className="text-claude-textSecondary">
                         Auto-approve read-only tools inside active workspace
+                      </span>
+                    </label>
+                    <label className="flex items-center gap-2.5">
+                      <input
+                        type="checkbox"
+                        checked={draft.autoCompactContext !== false}
+                        onChange={(e) =>
+                          setDraft({ ...draft, autoCompactContext: e.target.checked })
+                        }
+                        className="accent-claude-accent"
+                      />
+                      <span className="text-claude-textSecondary">
+                        Auto-compact older conversation messages when context exceeds 85%
                       </span>
                     </label>
                   </div>
@@ -859,6 +878,88 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </div>
                   </div>
                 </>
+              )}
+
+              {tab === 'usage' && (
+                <div className="space-y-4">
+                  <div className="space-y-3 rounded-xl border border-claude-border bg-claude-surface p-4">
+                    <div className="flex items-center justify-between">
+                      <div>
+                        <div className="text-sm font-medium text-claude-text">
+                          Estimated Token Usage &amp; Telemetry
+                        </div>
+                        <div className="mt-0.5 text-[11px] text-claude-textMuted">
+                          Local token estimates across OpenCode Go CLI &amp; Direct API turns.
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const cleared = await window.openGravity.usageClear();
+                          setUsageSummary(cleared);
+                        }}
+                        className="rounded-lg border border-claude-border px-2.5 py-1 text-[11px] text-claude-textSecondary hover:bg-claude-surfaceHover"
+                      >
+                        Clear Logs
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                      <div className="rounded-lg border border-claude-border bg-claude-bg/50 p-3">
+                        <div className="text-[10px] text-claude-textMuted">Total Turns</div>
+                        <div className="mt-1 text-base font-semibold text-claude-text">
+                          {usageSummary?.totalTurns ?? 0}
+                        </div>
+                      </div>
+                      <div className="rounded-lg border border-claude-border bg-claude-bg/50 p-3">
+                        <div className="text-[10px] text-claude-textMuted">Input Tokens</div>
+                        <div className="mt-1 text-base font-semibold text-claude-text">
+                          {(usageSummary?.totalPromptTokens ?? 0).toLocaleString()}
+                        </div>
+                      </div>
+                      <div className="rounded-lg border border-claude-border bg-claude-bg/50 p-3">
+                        <div className="text-[10px] text-claude-textMuted">Output Tokens</div>
+                        <div className="mt-1 text-base font-semibold text-claude-text">
+                          {(usageSummary?.totalCompletionTokens ?? 0).toLocaleString()}
+                        </div>
+                      </div>
+                      <div className="rounded-lg border border-claude-border bg-claude-bg/50 p-3">
+                        <div className="text-[10px] text-claude-textMuted">Total Tokens</div>
+                        <div className="mt-1 text-base font-semibold text-claude-accent">
+                          {(usageSummary?.totalTokens ?? 0).toLocaleString()}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="space-y-2 rounded-xl border border-claude-border bg-claude-surface p-4">
+                    <div className="text-xs font-medium text-claude-text">Breakdown by Model</div>
+                    {!usageSummary?.byModel?.length ? (
+                      <div className="py-4 text-center text-claude-textMuted">
+                        No usage recorded yet.
+                      </div>
+                    ) : (
+                      <div className="space-y-1.5">
+                        {usageSummary.byModel.map((row) => (
+                          <div
+                            key={row.model}
+                            className="flex items-center justify-between rounded-lg border border-claude-border bg-claude-bg/40 px-3 py-2"
+                          >
+                            <div>
+                              <div className="font-mono text-xs text-claude-text">{row.model}</div>
+                              <div className="text-[10px] text-claude-textMuted">
+                                {row.turns} turns
+                              </div>
+                            </div>
+                            <div className="text-right font-mono text-[11px] text-claude-textSecondary">
+                              {row.totalTokens.toLocaleString()} tok
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
               )}
 
               {tab === 'providers' && (

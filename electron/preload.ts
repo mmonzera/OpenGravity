@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from 'electron';
+import { contextBridge, ipcRenderer, webUtils } from 'electron';
 
 contextBridge.exposeInMainWorld('openGravity', {
   // Window & Shell Controls
@@ -50,10 +50,32 @@ contextBridge.exposeInMainWorld('openGravity', {
   // Dialogs & File System
   pickDirectory: () => ipcRenderer.invoke('fs:pick-directory'),
   pickFiles: () => ipcRenderer.invoke('fs:pick-files'),
+  getFilePath: (file: File) => {
+    try {
+      return webUtils.getPathForFile(file) || '';
+    } catch {
+      return '';
+    }
+  },
+  parseDroppedFiles: (
+    files: Array<{ name: string; path?: string; mimeType?: string; base64?: string }>
+  ) => ipcRenderer.invoke('fs:parse-dropped-files', files),
+  listWorkspaceFiles: (workspacePath?: string) =>
+    ipcRenderer.invoke('fs:list-workspace-files', workspacePath),
+  readFileAttachment: (filePath: string) =>
+    ipcRenderer.invoke('fs:read-file-attachment', filePath),
   saveArtifactToFile: (defaultName: string, content: string) =>
     ipcRenderer.invoke('fs:save-artifact', { defaultName, content }),
 
-  // MCP Host & 1MCP Hub
+  // Context Compaction, PDF Export & Cowork Subagent
+  chatCompact: (payload: { transcript: string; model?: string }) =>
+    ipcRenderer.invoke('chat:compact', payload),
+  chatExportPdf: (payload: { title: string; htmlBody: string; defaultName: string }) =>
+    ipcRenderer.invoke('chat:export-pdf', payload),
+  runSubagent: (payload: { role: string; task: string; workspacePath?: string; model?: string }) =>
+    ipcRenderer.invoke('cowork:run-subagent', payload),
+
+  // MCP Host & 1MCP Hub + Marketplace
   mcpListServers: () => ipcRenderer.invoke('mcp:list-servers'),
   mcpReload: () => ipcRenderer.invoke('mcp:reload'),
   mcpConnect: (name: string) => ipcRenderer.invoke('mcp:connect', name),
@@ -67,6 +89,8 @@ contextBridge.exposeInMainWorld('openGravity', {
   mcpAddHubServer: (payload: any) => ipcRenderer.invoke('mcp:add-hub-server', payload),
   mcpToggleHubServer: (name: string, disabled: boolean) =>
     ipcRenderer.invoke('mcp:toggle-hub-server', { name, disabled }),
+  mcpSearchRegistry: (query: string) => ipcRenderer.invoke('mcp:search-registry', query),
+  mcpInstallBundle: (bundlePath?: string) => ipcRenderer.invoke('mcp:install-bundle', bundlePath),
 
   // Memory
   memoryList: (projectId?: string) => ipcRenderer.invoke('memory:list', projectId),
@@ -79,6 +103,7 @@ contextBridge.exposeInMainWorld('openGravity', {
 
   // Skills
   skillsList: () => ipcRenderer.invoke('skills:list'),
+  skillsTemplates: () => ipcRenderer.invoke('skills:templates'),
   skillsToggle: (name: string, enabled: boolean) =>
     ipcRenderer.invoke('skills:toggle', { name, enabled }),
   skillsSave: (payload: any) => ipcRenderer.invoke('skills:save', payload),
@@ -92,6 +117,23 @@ contextBridge.exposeInMainWorld('openGravity', {
   stylesDelete: (id: string) => ipcRenderer.invoke('styles:delete', id),
   stylesGenerateFromSample: (payload: any) =>
     ipcRenderer.invoke('styles:generate-from-sample', payload),
+
+  // Scheduled Tasks
+  schedulerList: () => ipcRenderer.invoke('scheduler:list'),
+  schedulerSave: (payload: any) => ipcRenderer.invoke('scheduler:save', payload),
+  schedulerDelete: (id: string) => ipcRenderer.invoke('scheduler:delete', id),
+  schedulerToggle: (id: string, enabled: boolean) =>
+    ipcRenderer.invoke('scheduler:toggle', { id, enabled }),
+  schedulerRunNow: (id: string) => ipcRenderer.invoke('scheduler:run-now', id),
+  onSchedulerEvent: (callback: (event: any) => void) => {
+    const listener = (_: any, data: any) => callback(data);
+    ipcRenderer.on('scheduler:event', listener);
+    return () => ipcRenderer.removeListener('scheduler:event', listener);
+  },
+
+  // Usage Telemetry
+  usageSummary: () => ipcRenderer.invoke('usage:summary'),
+  usageClear: () => ipcRenderer.invoke('usage:clear'),
 
   // App Info & In-App Updater
   getAppInfo: () => ipcRenderer.invoke('app:info'),

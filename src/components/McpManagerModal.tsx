@@ -12,8 +12,11 @@ import {
   Layers,
   Power,
   Sparkles,
+  Store,
+  Search,
+  PackagePlus,
 } from 'lucide-react';
-import { McpServerConfig, OneMcpHubState, OneMcpPreset } from '../types';
+import { McpRegistryEntry, McpServerConfig, OneMcpHubState, OneMcpPreset } from '../types';
 
 interface McpManagerModalProps {
   servers: McpServerConfig[];
@@ -28,7 +31,7 @@ export const McpManagerModal: React.FC<McpManagerModalProps> = ({
   onServersUpdated,
   onClose,
 }) => {
-  const [activeTab, setActiveTab] = useState<'gateways' | 'hub'>('gateways');
+  const [activeTab, setActiveTab] = useState<'gateways' | 'hub' | 'marketplace'>('gateways');
   const [selectedName, setSelectedName] = useState<string>(servers[0]?.name || '');
   const [showAddForm, setShowAddForm] = useState(false);
   const [newName, setNewName] = useState('');
@@ -49,11 +52,75 @@ export const McpManagerModal: React.FC<McpManagerModalProps> = ({
   const [pendingPreset, setPendingPreset] = useState<OneMcpPreset | null>(null);
   const [presetEnvValues, setPresetEnvValues] = useState<Record<string, string>>({});
 
+  // Marketplace & .mcpb State
+  const [registryQuery, setRegistryQuery] = useState('');
+  const [registryResults, setRegistryResults] = useState<McpRegistryEntry[]>([]);
+  const [registryLoading, setRegistryLoading] = useState(false);
+  const [pendingRegistryItem, setPendingRegistryItem] = useState<McpRegistryEntry | null>(null);
+  const [registryEnvValues, setRegistryEnvValues] = useState<Record<string, string>>({});
+  const [bundleNotice, setBundleNotice] = useState('');
+
   const selected = servers.find((s) => s.name === selectedName);
 
   const loadHub = async () => {
     const state = await window.openGravity.mcpListHub();
     setHubState(state);
+  };
+
+  const searchMarketplace = async (q = registryQuery) => {
+    setRegistryLoading(true);
+    try {
+      const list = await window.openGravity.mcpSearchRegistry(q);
+      setRegistryResults(list || []);
+    } finally {
+      setRegistryLoading(false);
+    }
+  };
+
+  const handleInstallBundle = async () => {
+    setBundleNotice('');
+    setBusy('bundle');
+    try {
+      const res = await window.openGravity.mcpInstallBundle();
+      if (!res?.canceled) {
+        if (res?.hubState) setHubState(res.hubState);
+        setBundleNotice(`Installed "${res.installedName}" into 1MCP Hub!`);
+      }
+    } catch (e: any) {
+      setBundleNotice(`Bundle error: ${e?.message || String(e)}`);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleInstallRegistryEntry = async (entry: McpRegistryEntry, envOverrides?: Record<string, string>) => {
+    if (entry.envKeys && entry.envKeys.length > 0 && !envOverrides) {
+      setPendingRegistryItem(entry);
+      const init: Record<string, string> = {};
+      entry.envKeys.forEach((k) => {
+        init[k.key] = '';
+      });
+      setRegistryEnvValues(init);
+      return;
+    }
+    setBusy(`reg:${entry.id}`);
+    try {
+      const next = await window.openGravity.mcpAddHubServer({
+        name: entry.name,
+        type: entry.url ? 'http' : 'stdio',
+        url: entry.url,
+        command: entry.command,
+        args: entry.args,
+        env: envOverrides,
+        tags: ['registry', entry.installType],
+      });
+      setHubState(next);
+      setPendingRegistryItem(null);
+      setRegistryEnvValues({});
+      setBundleNotice(`Added "${entry.name}" to 1MCP Hub!`);
+    } finally {
+      setBusy(null);
+    }
   };
 
   useEffect(() => {
@@ -231,6 +298,22 @@ export const McpManagerModal: React.FC<McpManagerModalProps> = ({
               >
                 <Layers className="h-3.5 w-3.5 text-claude-accent" />
                 1MCP Bundled Hub ({hubState?.servers.length ?? 0})
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab('marketplace');
+                  loadHub();
+                  if (registryResults.length === 0) searchMarketplace('');
+                }}
+                className={`flex items-center gap-1.5 rounded-lg px-3 py-1 font-medium transition ${
+                  activeTab === 'marketplace'
+                    ? 'bg-claude-surface text-claude-text shadow-sm'
+                    : 'text-claude-textMuted hover:text-claude-text'
+                }`}
+              >
+                <Store className="h-3.5 w-3.5 text-claude-accent" />
+                Marketplace &amp; .mcpb
               </button>
             </div>
           </div>
@@ -474,7 +557,7 @@ export const McpManagerModal: React.FC<McpManagerModalProps> = ({
               )}
             </div>
           </div>
-        ) : (
+        ) : activeTab === 'hub' ? (
           /* 1MCP Bundled Hub Tab */
           <div className="flex-1 space-y-5 overflow-y-auto p-5">
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-claude-border bg-claude-surface p-4">
@@ -690,6 +773,139 @@ export const McpManagerModal: React.FC<McpManagerModalProps> = ({
                   );
                 })}
               </div>
+            </div>
+          </div>
+        ) : (
+          /* Marketplace & .mcpb Extensions Tab */
+          <div className="flex-1 space-y-4 overflow-y-auto p-5 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-claude-border bg-claude-surface p-4">
+              <div>
+                <div className="text-sm font-semibold text-claude-text">
+                  Official MCP Registry &amp; .mcpb Extensions
+                </div>
+                <div className="mt-0.5 text-claude-textMuted">
+                  Search public MCP servers or import a local <code>.mcpb</code> / <code>.dxt</code> desktop extension bundle directly into your 1MCP Hub.
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={busy === 'bundle'}
+                onClick={handleInstallBundle}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-claude-accent px-3.5 py-2 font-medium text-white hover:bg-claude-accentHover disabled:opacity-50"
+              >
+                <PackagePlus className="h-4 w-4" />
+                {busy === 'bundle' ? 'Installing...' : 'Install .mcpb / .dxt'}
+              </button>
+            </div>
+
+            {bundleNotice && (
+              <div className="rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-3.5 py-2 text-emerald-400">
+                {bundleNotice}
+              </div>
+            )}
+
+            <div className="flex gap-2">
+              <div className="relative flex-1">
+                <Search className="pointer-events-none absolute left-3 top-2.5 h-3.5 w-3.5 text-claude-textMuted" />
+                <input
+                  value={registryQuery}
+                  onChange={(e) => setRegistryQuery(e.target.value)}
+                  onKeyDown={(e) => e.key === 'Enter' && searchMarketplace(registryQuery)}
+                  placeholder="Search Official MCP Registry (e.g., github, postgres, slack, notion)..."
+                  className="w-full rounded-xl border border-claude-border bg-claude-input py-2 pl-9 pr-3 text-xs text-claude-text focus:border-claude-accent focus:outline-none"
+                />
+              </div>
+              <button
+                type="button"
+                disabled={registryLoading}
+                onClick={() => searchMarketplace(registryQuery)}
+                className="rounded-xl border border-claude-borderStrong bg-claude-surface px-4 py-2 font-medium text-claude-text hover:bg-claude-surfaceHover"
+              >
+                {registryLoading ? 'Searching...' : 'Search'}
+              </button>
+            </div>
+
+            {pendingRegistryItem && (
+              <div className="space-y-2.5 rounded-xl border border-claude-accent/50 bg-claude-surface p-4">
+                <div className="font-semibold text-claude-text">
+                  Configure Environment for {pendingRegistryItem.title}
+                </div>
+                {pendingRegistryItem.envKeys?.map((ek) => (
+                  <div key={ek.key}>
+                    <label className="mb-1 block text-[11px] text-claude-textSecondary">
+                      {ek.key} — {ek.label}
+                    </label>
+                    <input
+                      type="password"
+                      value={registryEnvValues[ek.key] || ''}
+                      onChange={(e) =>
+                        setRegistryEnvValues((prev) => ({ ...prev, [ek.key]: e.target.value }))
+                      }
+                      placeholder={ek.key}
+                      className="w-full rounded-lg border border-claude-border bg-claude-input px-3 py-1.5 font-mono text-xs text-claude-text"
+                    />
+                  </div>
+                ))}
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setPendingRegistryItem(null)}
+                    className="rounded-lg border border-claude-border px-3 py-1 text-claude-textSecondary"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleInstallRegistryEntry(pendingRegistryItem, registryEnvValues)}
+                    className="rounded-lg bg-claude-accent px-3 py-1 font-medium text-white"
+                  >
+                    1-Click Install to Hub
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+              {registryResults.map((entry) => {
+                const isAdded = installedHubNames.has(entry.name);
+                return (
+                  <div
+                    key={entry.id}
+                    className="flex flex-col justify-between rounded-xl border border-claude-border bg-claude-surface p-3.5"
+                  >
+                    <div>
+                      <div className="flex items-start justify-between gap-2">
+                        <span className="truncate font-semibold text-claude-text">{entry.title}</span>
+                        <span className="shrink-0 rounded bg-claude-bg px-1.5 py-0.5 font-mono text-[10px] uppercase text-claude-accent">
+                          {entry.installType}
+                        </span>
+                      </div>
+                      <div className="mt-0.5 truncate font-mono text-[10px] text-claude-textMuted">
+                        {entry.name} · v{entry.version}
+                      </div>
+                      <p className="mt-1.5 line-clamp-3 text-[11px] leading-relaxed text-claude-textMuted">
+                        {entry.description || 'MCP connector from Official Registry.'}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={isAdded || busy === `reg:${entry.id}`}
+                      onClick={() => handleInstallRegistryEntry(entry)}
+                      className={`mt-3 w-full rounded-lg px-2.5 py-1.5 text-[11px] font-medium transition ${
+                        isAdded
+                          ? 'cursor-default border border-claude-border text-claude-textMuted'
+                          : 'bg-claude-accent text-white hover:bg-claude-accentHover'
+                      }`}
+                    >
+                      {isAdded
+                        ? 'Installed in 1MCP'
+                        : busy === `reg:${entry.id}`
+                        ? 'Installing...'
+                        : '+ 1-Click Install to 1MCP'}
+                    </button>
+                  </div>
+                );
+              })}
             </div>
           </div>
         )}

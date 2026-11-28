@@ -13,6 +13,7 @@ import {
   EyeOff,
   FolderKanban,
   Sparkles,
+  ListChecks,
 } from 'lucide-react';
 import {
   AgentMode,
@@ -22,10 +23,12 @@ import {
   AttachmentItem,
   ChatMessage,
   Conversation,
+  CoworkTaskItem,
   McpServerConfig,
   MemoryItem,
   ModelOption,
   Project,
+  ScheduledTaskItem,
   SkillItem,
   StreamEvent,
   StyleItem,
@@ -33,17 +36,21 @@ import {
   UpdateState,
 } from './types';
 import { Sidebar } from './components/Sidebar';
-import { ChatArea } from './components/ChatArea';
+import { ChatArea, SlashActionName } from './components/ChatArea';
 import { ArtifactPanel } from './components/ArtifactPanel';
+import { CoworkPanel } from './components/CoworkPanel';
 import { ProjectsModal } from './components/ProjectsModal';
 import { McpManagerModal } from './components/McpManagerModal';
 import { SettingsModal, SettingsTab } from './components/SettingsModal';
+import { SkillsModal } from './components/SkillsModal';
+import { ScheduledTasksModal } from './components/ScheduledTasksModal';
 import { SpotlightWindow } from './components/SpotlightWindow';
 import { CommandPalette } from './components/CommandPalette';
 import { ToastContainer, ToastItem } from './components/Toast';
 import {
   exportConversationJson,
   exportConversationMarkdown,
+  exportConversationPdfHtml,
   findLatestLeafUnder,
   getActiveThread,
 } from './utils/conversationTree';
@@ -67,6 +74,7 @@ const MainWorkspace: React.FC = () => {
   const [memories, setMemories] = useState<MemoryItem[]>([]);
   const [skills, setSkills] = useState<SkillItem[]>([]);
   const [styles, setStyles] = useState<StyleItem[]>([]);
+  const [scheduledTasks, setScheduledTasks] = useState<ScheduledTaskItem[]>([]);
   const [appInfo, setAppInfo] = useState<AppInfo | null>(null);
   const [updateState, setUpdateState] = useState<UpdateState | null>(null);
   const [opencodeHealth, setOpencodeHealth] = useState({
@@ -80,15 +88,21 @@ const MainWorkspace: React.FC = () => {
   const [draftStyleId, setDraftStyleId] = useState('normal');
   const [draftThinking, setDraftThinking] = useState<ThinkingLevel>('med');
   const [draftWebEnabled, setDraftWebEnabled] = useState(false);
+  const [draftResearchMode, setDraftResearchMode] = useState(false);
   const [draftIncognito, setDraftIncognito] = useState(false);
 
-  // Split Artifacts State
+  // Split Artifacts & Cowork Task Panel State
   const [artifacts, setArtifacts] = useState<ArtifactItem[]>([]);
   const [activeArtifactId, setActiveArtifactId] = useState<string | null>(null);
   const [showArtifactPanel, setShowArtifactPanel] = useState(false);
+  const [showCoworkPanel, setShowCoworkPanel] = useState(false);
+  const [isCompacting, setIsCompacting] = useState(false);
+  const [draftAppendText, setDraftAppendText] = useState('');
 
   // Modals & Overlays
   const [showProjectsModal, setShowProjectsModal] = useState(false);
+  const [showSkillsModal, setShowSkillsModal] = useState(false);
+  const [showScheduledModal, setShowScheduledModal] = useState(false);
   const [showMcpModal, setShowMcpModal] = useState(false);
   const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>('general');
@@ -125,6 +139,10 @@ const MainWorkspace: React.FC = () => {
     const list = await window.openGravity.stylesList();
     setStyles(list || []);
   };
+  const refreshScheduledTasks = async () => {
+    const list = await window.openGravity.schedulerList();
+    setScheduledTasks(list || []);
+  };
 
   // Boot initial state
   useEffect(() => {
@@ -141,13 +159,14 @@ const MainWorkspace: React.FC = () => {
         setActiveConversationId(state.conversations[0].id);
       }
 
-      const [health, modelList, mcpList, memList, skillList, styleList, info, upd] = await Promise.all([
+      const [health, modelList, mcpList, memList, skillList, styleList, schedList, info, upd] = await Promise.all([
         window.openGravity.checkOpencodeHealth(),
         window.openGravity.listModels(),
         window.openGravity.mcpListServers(),
         window.openGravity.memoryList(),
         window.openGravity.skillsList(),
         window.openGravity.stylesList(),
+        window.openGravity.schedulerList(),
         window.openGravity.getAppInfo(),
         window.openGravity.updaterGetStatus(),
       ]);
@@ -157,6 +176,7 @@ const MainWorkspace: React.FC = () => {
       setMemories(memList || []);
       setSkills(skillList || []);
       setStyles(styleList || []);
+      setScheduledTasks(schedList || []);
       setAppInfo(info);
       setUpdateState(upd);
     };
@@ -164,7 +184,34 @@ const MainWorkspace: React.FC = () => {
     const unsubUpdater = window.openGravity.onUpdaterStatus((st: UpdateState) => {
       setUpdateState(st);
     });
-    return () => unsubUpdater();
+    const unsubScheduler = window.openGravity.onSchedulerEvent((ev: any) => {
+      if (ev?.tasks) setScheduledTasks(ev.tasks);
+      if (ev?.conversation) {
+        setConversations((prev) => {
+          const exists = prev.some((c) => c.id === ev.conversation.id);
+          return exists
+            ? prev.map((c) => (c.id === ev.conversation.id ? ev.conversation : c))
+            : [ev.conversation, ...prev];
+        });
+      }
+      if (ev?.type === 'completed' && ev?.task) {
+        pushToast({
+          kind: 'success',
+          title: `Scheduled: ${ev.task.name}`,
+          description: ev.preview || 'Task completed in background',
+        });
+      } else if (ev?.type === 'error' && ev?.task) {
+        pushToast({
+          kind: 'error',
+          title: `Scheduled failed: ${ev.task.name}`,
+          description: ev.error,
+        });
+      }
+    });
+    return () => {
+      unsubUpdater();
+      unsubScheduler();
+    };
   }, []);
 
   // Apply theme
@@ -256,12 +303,27 @@ const MainWorkspace: React.FC = () => {
           const nextConv = {
             ...conv,
             opencodeSessionId: nextSessionId,
+            tasks: ev.type === 'tasks-update' && ev.tasks ? ev.tasks : conv.tasks,
+            subagents:
+              ev.type === 'subagent-update' && ev.subagent
+                ? (() => {
+                    const list = conv.subagents || [];
+                    const has = list.some((s) => s.id === ev.subagent!.id);
+                    return has
+                      ? list.map((s) => (s.id === ev.subagent!.id ? ev.subagent! : s))
+                      : [...list, ev.subagent!];
+                  })()
+                : conv.subagents,
             messages: nextMsgs,
             updatedAt: Date.now(),
           };
           if (ev.type === 'done') finishedConv = nextConv;
           return nextConv;
         });
+
+        if (ev.type === 'tasks-update' || ev.type === 'subagent-update') {
+          setShowCoworkPanel(true);
+        }
 
         if (ev.type === 'done' || ev.type === 'error') {
           window.openGravity.saveConversations(updated);
@@ -392,7 +454,9 @@ const MainWorkspace: React.FC = () => {
     setActiveConversationId(null);
     setArtifacts([]);
     setShowArtifactPanel(false);
+    setShowCoworkPanel(false);
     setDraftIncognito(false);
+    setDraftResearchMode(false);
   };
 
   const dispatchGeneration = (
@@ -410,7 +474,9 @@ const MainWorkspace: React.FC = () => {
       thinking: conv.thinking ?? draftThinking,
       styleId: conv.styleId ?? draftStyleId,
       incognito: Boolean(conv.incognito),
-      webEnabled: Boolean(conv.webEnabled),
+      webEnabled: Boolean(conv.webEnabled || conv.researchMode),
+      researchMode: Boolean(conv.researchMode),
+      activeTasks: (conv.tasks || []).map((t) => ({ title: t.title, status: t.status })),
       projectId: proj?.id,
       workspacePath: proj?.workspacePath,
       opencodeSessionId: resetOpencodeSession ? undefined : conv.opencodeSessionId,
@@ -422,11 +488,107 @@ const MainWorkspace: React.FC = () => {
     });
   };
 
-  const handleSendMessage = (text: string, attachments: AttachmentItem[]) => {
+  const handleCompactChat = async (targetConv?: Conversation): Promise<ChatMessage[] | null> => {
+    const conv = targetConv || activeConversation;
+    if (!conv || isCompacting) return null;
+    const thread = getActiveThread(conv);
+    if (thread.length < 4) {
+      pushToast({ kind: 'info', title: 'Nothing to compact yet', description: 'Need at least 4 messages.' });
+      return null;
+    }
+
+    setIsCompacting(true);
+    pushToast({ kind: 'info', title: 'Compacting conversation context...' });
+    try {
+      const keepTailCount = 2;
+      const older = thread.slice(0, -keepTailCount);
+      const tail = thread.slice(-keepTailCount);
+      const transcript = older
+        .map((m) => `${m.role.toUpperCase()}: ${m.content.slice(0, 3500)}`)
+        .join('\n\n');
+      const summary = await window.openGravity.chatCompact({
+        transcript,
+        model: conv.model,
+      });
+
+      const now = Date.now();
+      const summaryMsg: ChatMessage = {
+        id: `msg-compact-${now}`,
+        parentId: null,
+        role: 'assistant',
+        content: `### Compacted Context Summary (${older.length} earlier messages)\n\n${summary}`,
+        model: conv.model,
+        createdAt: now,
+        isStreaming: false,
+      };
+
+      const clonedTail: ChatMessage[] = [];
+      let prevId = summaryMsg.id;
+      tail.forEach((m, idx) => {
+        const nextId = `msg-ctail-${now}-${idx}`;
+        clonedTail.push({
+          ...m,
+          id: nextId,
+          parentId: prevId,
+          isStreaming: false,
+        });
+        prevId = nextId;
+      });
+
+      const updatedConv: Conversation = {
+        ...conv,
+        compactedFromCount: (conv.compactedFromCount || 0) + older.length,
+        opencodeSessionId: undefined,
+        activeLeafId: prevId,
+        messages: [...conv.messages, summaryMsg, ...clonedTail],
+        updatedAt: now,
+      };
+      const next = conversations.map((c) => (c.id === conv.id ? updatedConv : c));
+      setConversations(next);
+      window.openGravity.saveConversations(next);
+      pushToast({
+        kind: 'success',
+        title: `Compacted ${older.length} messages`,
+        description: 'Previous branch preserved in branch switcher.',
+      });
+      return [summaryMsg, ...clonedTail];
+    } catch (e: any) {
+      pushToast({ kind: 'error', title: 'Compaction failed', description: e?.message });
+      return null;
+    } finally {
+      setIsCompacting(false);
+    }
+  };
+
+  const handleSendMessage = async (text: string, attachments: AttachmentItem[]) => {
+    let workingConv = activeConversation;
+    let workingThread = activeThread;
+
+    // Auto-compact if enabled and active conversation exceeds 85% of model context window
+    if (workingConv && settings?.autoCompactContext !== false && workingThread.length >= 6) {
+      const modelMeta = models.find((m) => m.id === selectedModel);
+      const limitTokens = modelMeta?.contextWindow || 128000;
+      const approxTokens = Math.ceil(
+        workingThread.reduce((sum, m) => sum + (m.content?.length || 0), 0) / 4
+      );
+      if (approxTokens > limitTokens * 0.85) {
+        const compactedThread = await handleCompactChat(workingConv);
+        if (compactedThread) {
+          workingThread = compactedThread;
+          workingConv = {
+            ...workingConv,
+            opencodeSessionId: undefined,
+            activeLeafId: compactedThread[compactedThread.length - 1].id,
+            messages: [...workingConv.messages, ...compactedThread],
+          };
+        }
+      }
+    }
+
     const now = Date.now();
     const userMsg: ChatMessage = {
       id: `msg-u-${now}`,
-      parentId: activeThread.length ? activeThread[activeThread.length - 1].id : null,
+      parentId: workingThread.length ? workingThread[workingThread.length - 1].id : null,
       role: 'user',
       content: text,
       attachments,
@@ -448,7 +610,7 @@ const MainWorkspace: React.FC = () => {
     let nextConversations: Conversation[];
     let historyForBridge: ChatMessage[] = [];
 
-    if (!activeConversation) {
+    if (!workingConv) {
       const targetConvId = `conv-${now}`;
       targetConv = {
         id: targetConvId,
@@ -458,11 +620,14 @@ const MainWorkspace: React.FC = () => {
         agentMode,
         styleId: draftStyleId,
         thinking: draftThinking,
-        webEnabled: draftWebEnabled,
+        webEnabled: draftWebEnabled || draftResearchMode,
+        researchMode: draftResearchMode,
         incognito: draftIncognito,
         activeLeafId: assistantMsg.id,
         messages: [userMsg, assistantMsg],
         artifacts: [],
+        tasks: [],
+        subagents: [],
         createdAt: now,
         updatedAt: now,
       };
@@ -470,15 +635,15 @@ const MainWorkspace: React.FC = () => {
       historyForBridge = [userMsg];
     } else {
       targetConv = {
-        ...activeConversation,
+        ...workingConv,
         model: selectedModel,
         agentMode,
         activeLeafId: assistantMsg.id,
-        messages: [...activeConversation.messages, userMsg, assistantMsg],
+        messages: [...workingConv.messages, userMsg, assistantMsg],
         updatedAt: now,
       };
-      nextConversations = conversations.map((c) => (c.id === activeConversation.id ? targetConv : c));
-      historyForBridge = [...activeThread, userMsg];
+      nextConversations = conversations.map((c) => (c.id === workingConv!.id ? targetConv : c));
+      historyForBridge = [...workingThread, userMsg];
     }
 
     setConversations(nextConversations);
@@ -649,12 +814,24 @@ const MainWorkspace: React.FC = () => {
     window.openGravity.saveConversations(next);
   };
 
-  const handleExport = async (format: 'md' | 'json') => {
+  const handleExport = async (format: 'md' | 'json' | 'pdf') => {
     if (!activeConversation) return;
     const slug = (activeConversation.title || 'chat')
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, '-')
       .slice(0, 40);
+    if (format === 'pdf') {
+      const htmlBody = exportConversationPdfHtml(activeConversation, activeThread);
+      const savedPath = await window.openGravity.chatExportPdf({
+        title: activeConversation.title || 'OpenGravity Conversation',
+        htmlBody,
+        defaultName: `${slug}.pdf`,
+      });
+      if (savedPath) {
+        pushToast({ kind: 'success', title: 'Exported PDF', description: savedPath });
+      }
+      return;
+    }
     const content =
       format === 'md'
         ? exportConversationMarkdown(activeConversation, activeThread)
@@ -662,6 +839,143 @@ const MainWorkspace: React.FC = () => {
     const savedPath = await window.openGravity.saveArtifactToFile(`${slug}.${format}`, content);
     if (savedPath) {
       pushToast({ kind: 'success', title: 'Exported chat', description: savedPath });
+    }
+  };
+
+  const handleUpdateArtifact = (artifactId: string, newContent: string) => {
+    setArtifacts((prev) =>
+      prev.map((a) =>
+        a.id === artifactId ? { ...a, content: newContent, version: a.version + 1 } : a
+      )
+    );
+    if (activeConversation) {
+      const next = conversations.map((c) => {
+        if (c.id !== activeConversation.id) return c;
+        return {
+          ...c,
+          messages: c.messages.map((m) =>
+            m.artifacts?.some((a) => a.id === artifactId)
+              ? {
+                  ...m,
+                  artifacts: m.artifacts.map((a) =>
+                    a.id === artifactId
+                      ? { ...a, content: newContent, version: a.version + 1 }
+                      : a
+                  ),
+                }
+              : m
+          ),
+          updatedAt: Date.now(),
+        };
+      });
+      setConversations(next);
+      window.openGravity.saveConversations(next);
+    }
+    pushToast({ kind: 'success', title: 'Artifact updated' });
+  };
+
+  const handleUpdateCoworkTasks = (tasks: CoworkTaskItem[]) => {
+    if (activeConversation) {
+      updateActiveConvMeta({ tasks });
+    }
+  };
+
+  const handleRunManualSubagent = async (role: string, task: string) => {
+    const startedAt = Date.now();
+    const id = `sub-${startedAt}-${Math.random().toString(36).slice(2, 6)}`;
+    const runningItem = { id, role, task, status: 'running' as const, startedAt };
+
+    const conv = activeConversation;
+    if (conv) {
+      updateActiveConvMeta({ subagents: [...(conv.subagents || []), runningItem] });
+    }
+
+    try {
+      const output = await window.openGravity.runSubagent({
+        role,
+        task,
+        workspacePath: activeProject?.workspacePath,
+        model: conv?.model || selectedModel,
+      });
+      const finishedItem = {
+        ...runningItem,
+        status: 'completed' as const,
+        output,
+        finishedAt: Date.now(),
+      };
+      if (conv) {
+        setConversations((prev) => {
+          const next = prev.map((c) =>
+            c.id === conv.id
+              ? {
+                  ...c,
+                  subagents: (c.subagents || []).map((s) => (s.id === id ? finishedItem : s)),
+                }
+              : c
+          );
+          window.openGravity.saveConversations(next);
+          return next;
+        });
+      }
+      pushToast({ kind: 'success', title: `Subagent "${role}" finished` });
+    } catch (e: any) {
+      const errItem = {
+        ...runningItem,
+        status: 'error' as const,
+        output: e?.message || String(e),
+        finishedAt: Date.now(),
+      };
+      if (conv) {
+        setConversations((prev) =>
+          prev.map((c) =>
+            c.id === conv.id
+              ? { ...c, subagents: (c.subagents || []).map((s) => (s.id === id ? errItem : s)) }
+              : c
+          )
+        );
+      }
+    }
+  };
+
+  const handleRunSlashAction = (action: SlashActionName) => {
+    switch (action) {
+      case 'research': {
+        const nextVal = !(activeConversation ? Boolean(activeConversation.researchMode) : draftResearchMode);
+        setDraftResearchMode(nextVal);
+        if (activeConversation) updateActiveConvMeta({ researchMode: nextVal, webEnabled: nextVal || activeConversation.webEnabled });
+        pushToast({ kind: 'info', title: nextVal ? 'Deep Research Mode enabled' : 'Deep Research Mode off' });
+        break;
+      }
+      case 'compact':
+        handleCompactChat();
+        break;
+      case 'tasks':
+        setShowCoworkPanel((v) => !v);
+        break;
+      case 'schedule':
+        setShowScheduledModal(true);
+        break;
+      case 'skills':
+        setShowSkillsModal(true);
+        break;
+      case 'mcp':
+        setShowMcpModal(true);
+        break;
+      case 'export-md':
+        handleExport('md');
+        break;
+      case 'export-pdf':
+        handleExport('pdf');
+        break;
+      case 'incognito': {
+        const nextVal = !(activeConversation ? Boolean(activeConversation.incognito) : draftIncognito);
+        setDraftIncognito(nextVal);
+        if (activeConversation) updateActiveConvMeta({ incognito: nextVal });
+        break;
+      }
+      case 'clear':
+        handleNewChat();
+        break;
     }
   };
 
@@ -710,6 +1024,7 @@ const MainWorkspace: React.FC = () => {
   const activeStyleId = activeConversation?.styleId || draftStyleId;
   const activeThinking = activeConversation?.thinking || draftThinking;
   const activeWebEnabled = activeConversation ? Boolean(activeConversation.webEnabled) : draftWebEnabled;
+  const activeResearchMode = activeConversation ? Boolean(activeConversation.researchMode) : draftResearchMode;
   const activeIncognito = activeConversation ? Boolean(activeConversation.incognito) : draftIncognito;
   const isMac = appInfo?.platform === 'darwin';
 
@@ -745,6 +1060,8 @@ const MainWorkspace: React.FC = () => {
         activeProjectId={activeProjectId}
         onSelectProject={(pid) => setActiveProjectId(pid)}
         onOpenProjectsModal={() => setShowProjectsModal(true)}
+        onOpenSkillsModal={() => setShowSkillsModal(true)}
+        onOpenScheduledModal={() => setShowScheduledModal(true)}
         onOpenMcpModal={() => setShowMcpModal(true)}
         onOpenSettingsModal={(t) => {
           setSettingsTab((t as SettingsTab) || 'general');
@@ -754,6 +1071,8 @@ const MainWorkspace: React.FC = () => {
         onOpenSpotlight={() => window.openGravity.toggleSpotlight()}
         onOpenArtifacts={() => setShowArtifactPanel((v) => !v)}
         hasArtifacts={artifacts.length > 0}
+        skillsCount={skills.filter((s) => s.enabled).length}
+        scheduledCount={scheduledTasks.filter((t) => t.enabled).length}
         theme={settings?.theme || 'dark'}
         onToggleTheme={handleToggleTheme}
         userName={settings?.userName || 'Katsumi'}
@@ -889,6 +1208,16 @@ const MainWorkspace: React.FC = () => {
                         >
                           <Download className="h-3.5 w-3.5" /> Export JSON
                         </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowHeaderMenu(false);
+                            handleExport('pdf');
+                          }}
+                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-claude-textSecondary hover:bg-claude-surfaceHover hover:text-claude-text"
+                        >
+                          <Download className="h-3.5 w-3.5 text-claude-accent" /> Export PDF
+                        </button>
                         <div className="my-1 border-t border-claude-border" />
                         <button
                           type="button"
@@ -918,6 +1247,25 @@ const MainWorkspace: React.FC = () => {
           </div>
 
           <div className="no-drag flex h-full shrink-0 items-center gap-1">
+            {activeConversation && (
+              <button
+                type="button"
+                onClick={() => setShowCoworkPanel((v) => !v)}
+                aria-label="Toggle Cowork tasks panel"
+                className={`mr-1 inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
+                  showCoworkPanel
+                    ? 'border-claude-accent bg-claude-accentSoft text-claude-accent'
+                    : 'border-claude-border bg-claude-surface text-claude-textSecondary hover:text-claude-text'
+                }`}
+              >
+                <ListChecks className="h-3.5 w-3.5" />
+                Tasks
+                {(activeConversation.tasks?.length || 0) > 0 && (
+                  <span>({activeConversation.tasks!.length})</span>
+                )}
+              </button>
+            )}
+
             {artifacts.length > 0 && (
               <button
                 type="button"
@@ -996,6 +1344,17 @@ const MainWorkspace: React.FC = () => {
               setDraftWebEnabled(nextVal);
               if (activeConversation) updateActiveConvMeta({ webEnabled: nextVal });
             }}
+            researchMode={activeResearchMode}
+            onToggleResearchMode={() => {
+              const nextVal = !activeResearchMode;
+              setDraftResearchMode(nextVal);
+              if (activeConversation) {
+                updateActiveConvMeta({
+                  researchMode: nextVal,
+                  webEnabled: nextVal || activeConversation.webEnabled,
+                });
+              }
+            }}
             incognito={activeIncognito}
             onToggleIncognito={() => {
               const nextVal = !activeIncognito;
@@ -1008,15 +1367,22 @@ const MainWorkspace: React.FC = () => {
               const updated = await window.openGravity.mcpToggleDisabled(name, disabled);
               setMcpServers(updated);
             }}
+            projects={projects}
             activeProject={activeProject}
             isStreaming={isStreaming}
+            isCompacting={isCompacting}
             userName={settings?.userName || 'Katsumi'}
+            draftAppendText={draftAppendText}
+            onClearDraftAppendText={() => setDraftAppendText('')}
             onSendMessage={handleSendMessage}
             onEditMessage={handleEditMessage}
             onRetryMessage={handleRetryMessage}
             onSelectBranchLeaf={handleSelectBranchLeaf}
             onFeedback={handleFeedback}
             onStopStreaming={handleStopStreaming}
+            onCompactChat={() => handleCompactChat()}
+            onRunSlashAction={handleRunSlashAction}
+            onSelectProjectFromMention={(pid) => setActiveProjectId(pid)}
             onOpenArtifact={(id) => {
               setActiveArtifactId(id);
               setShowArtifactPanel(true);
@@ -1035,11 +1401,23 @@ const MainWorkspace: React.FC = () => {
             onOpenProjectsModal={() => setShowProjectsModal(true)}
           />
 
+          {showCoworkPanel && activeConversation && (
+            <CoworkPanel
+              tasks={activeConversation.tasks || []}
+              subagents={activeConversation.subagents || []}
+              onUpdateTasks={handleUpdateCoworkTasks}
+              onRunSubagent={handleRunManualSubagent}
+              onInsertOutputToChat={(txt) => setDraftAppendText(txt)}
+              onClose={() => setShowCoworkPanel(false)}
+            />
+          )}
+
           {showArtifactPanel && artifacts.length > 0 && (
             <ArtifactPanel
               artifacts={artifacts}
               activeArtifactId={activeArtifactId}
               onSelectArtifact={setActiveArtifactId}
+              onUpdateArtifact={handleUpdateArtifact}
               onClose={() => setShowArtifactPanel(false)}
             />
           )}
@@ -1101,11 +1479,42 @@ const MainWorkspace: React.FC = () => {
           setSettingsTab((t as SettingsTab) || 'general');
           setShowSettingsModal(true);
         }}
+        onOpenSkills={() => setShowSkillsModal(true)}
+        onOpenScheduled={() => setShowScheduledModal(true)}
+        onToggleCowork={() => setShowCoworkPanel((v) => !v)}
+        onToggleResearch={() => handleRunSlashAction('research')}
+        onCompactActive={() => handleCompactChat()}
         onOpenMcp={() => setShowMcpModal(true)}
-        onExportActive={() => handleExport('md')}
+        onExportActive={(fmt) => handleExport(fmt || 'md')}
       />
 
       {/* Modals */}
+      {showSkillsModal && (
+        <SkillsModal
+          skills={skills}
+          defaultModel={selectedModel}
+          onRefresh={refreshSkills}
+          onUseSkillInChat={(skillName) => setDraftAppendText(`Use skill ${skillName} to `)}
+          onClose={() => setShowSkillsModal(false)}
+        />
+      )}
+
+      {showScheduledModal && (
+        <ScheduledTasksModal
+          tasks={scheduledTasks}
+          projects={projects}
+          models={models}
+          defaultModel={selectedModel}
+          onRefresh={refreshScheduledTasks}
+          onOpenConversation={(convId) => {
+            setActiveConversationId(convId);
+            setArtifacts([]);
+            setShowArtifactPanel(false);
+          }}
+          onClose={() => setShowScheduledModal(false)}
+        />
+      )}
+
       {showProjectsModal && (
         <ProjectsModal
           projects={projects}

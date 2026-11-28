@@ -19,6 +19,8 @@ import {
   Sparkles,
   Square,
   X,
+  Telescope,
+  Minimize2,
 } from 'lucide-react';
 import { marked } from 'marked';
 import {
@@ -40,6 +42,19 @@ import { MessageActions } from './MessageActions';
 import { ThinkingIndicator } from './ThinkingIndicator';
 import { SourcesPanel } from './SourcesPanel';
 import { PlusMenu, StylePicker, ThinkingControl, ToolsPopover } from './ComposerMenu';
+import { ComposerPopupItem, MentionSlashPopup } from './MentionSlashPopup';
+
+export type SlashActionName =
+  | 'research'
+  | 'compact'
+  | 'tasks'
+  | 'schedule'
+  | 'skills'
+  | 'mcp'
+  | 'export-md'
+  | 'export-pdf'
+  | 'incognito'
+  | 'clear';
 
 interface ChatAreaProps {
   threadMessages: ChatMessage[];
@@ -57,20 +72,29 @@ interface ChatAreaProps {
   onChangeThinking: (level: ThinkingLevel) => void;
   webEnabled: boolean;
   onToggleWeb: () => void;
+  researchMode: boolean;
+  onToggleResearchMode: () => void;
   incognito: boolean;
   onToggleIncognito: () => void;
   skills: SkillItem[];
   mcpServers: McpServerConfig[];
   onToggleMcpServer: (name: string, disabled: boolean) => void;
+  projects: Project[];
   activeProject?: Project;
   isStreaming: boolean;
+  isCompacting?: boolean;
   userName: string;
+  draftAppendText?: string;
+  onClearDraftAppendText?: () => void;
   onSendMessage: (text: string, attachments: AttachmentItem[]) => void;
   onEditMessage: (messageId: string, newText: string) => void;
   onRetryMessage: (assistantMessageId: string) => void;
   onSelectBranchLeaf: (leafId: string) => void;
   onFeedback: (messageId: string, feedback: 'up' | 'down' | null) => void;
   onStopStreaming: () => void;
+  onCompactChat: () => void;
+  onRunSlashAction: (action: SlashActionName) => void;
+  onSelectProjectFromMention?: (projectId: string) => void;
   onOpenArtifact: (artifactId: string) => void;
   onSyncArtifacts: (artifacts: ArtifactItem[]) => void;
   onToolDecision: (toolCallId: string, decision: 'approve' | 'always-allow' | 'deny') => void;
@@ -154,11 +178,21 @@ interface ComposerBoxProps {
   onChangeThinking: (level: ThinkingLevel) => void;
   webEnabled: boolean;
   onToggleWeb: () => void;
+  researchMode: boolean;
+  onToggleResearchMode: () => void;
   incognito: boolean;
   onToggleIncognito: () => void;
   skills: SkillItem[];
   mcpServers: McpServerConfig[];
   onToggleMcpServer: (name: string, disabled: boolean) => void;
+  projects: Project[];
+  activeProject?: Project;
+  estimatedTokens: number;
+  canCompact: boolean;
+  isCompacting?: boolean;
+  onCompactChat: () => void;
+  onRunSlashAction: (action: SlashActionName) => void;
+  onSelectProjectFromMention?: (projectId: string) => void;
   isStreaming: boolean;
   onSend: () => void;
   onStop: () => void;
@@ -189,11 +223,21 @@ const ComposerBox: React.FC<ComposerBoxProps> = ({
   onChangeThinking,
   webEnabled,
   onToggleWeb,
+  researchMode,
+  onToggleResearchMode,
   incognito,
   onToggleIncognito,
   skills,
   mcpServers,
   onToggleMcpServer,
+  projects,
+  activeProject,
+  estimatedTokens,
+  canCompact,
+  isCompacting,
+  onCompactChat,
+  onRunSlashAction,
+  onSelectProjectFromMention,
   isStreaming,
   onSend,
   onStop,
@@ -208,6 +252,9 @@ const ComposerBox: React.FC<ComposerBoxProps> = ({
   const [showModelMenu, setShowModelMenu] = useState(false);
   const [modelQuery, setModelQuery] = useState('');
   const [isDragging, setIsDragging] = useState(false);
+  const [workspaceFiles, setWorkspaceFiles] = useState<Array<{ relativePath: string; fullPath: string; size: number }>>([]);
+  const [popupSelIdx, setPopupSelIdx] = useState(0);
+  const [popupDismissed, setPopupDismissed] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
   const currentModelObj = models.find((m) => m.id === selectedModel) || {
@@ -215,8 +262,11 @@ const ComposerBox: React.FC<ComposerBoxProps> = ({
     label: selectedModel.replace('opencode-go/', ''),
     provider: 'opencode-go',
     supportsThinking: true,
+    contextWindow: 128000,
   };
 
+  const contextLimit = currentModelObj.contextWindow || 128000;
+  const contextPct = Math.min(100, Math.round((estimatedTokens / contextLimit) * 100));
   const supportsThinking = currentModelObj.supportsThinking !== false;
 
   const filteredModels = useMemo(() => {
@@ -230,35 +280,176 @@ const ComposerBox: React.FC<ComposerBoxProps> = ({
     );
   }, [models, modelQuery]);
 
+  // Detect active /slash or @mention token at the end of input
+  const triggerMatch = useMemo(() => {
+    if (popupDismissed) return null;
+    const m = input.match(/(?:^|\s)([/@])([^\s/@]*)$/);
+    if (!m) return null;
+    const prefix = m[1] as '/' | '@';
+    const query = m[2] || '';
+    const tokenStart = input.length - query.length - 1;
+    return { mode: prefix === '/' ? ('slash' as const) : ('mention' as const), query, tokenStart };
+  }, [input, popupDismissed]);
+
+  useEffect(() => {
+    setPopupSelIdx(0);
+  }, [triggerMatch?.mode, triggerMatch?.query]);
+
+  useEffect(() => {
+    if (triggerMatch?.mode === 'mention') {
+      window.openGravity
+        .listWorkspaceFiles(activeProject?.workspacePath)
+        .then((files) => setWorkspaceFiles(files || []))
+        .catch(() => {});
+    }
+  }, [triggerMatch?.mode, activeProject?.workspacePath]);
+
+  const popupItems = useMemo<ComposerPopupItem[]>(() => {
+    if (!triggerMatch) return [];
+    const q = triggerMatch.query.toLowerCase();
+
+    if (triggerMatch.mode === 'slash') {
+      const cmds: ComposerPopupItem[] = [
+        { id: 'cmd-research', kind: 'command', label: '/research', description: 'Toggle Deep Research Mode', badge: 'Mode' },
+        { id: 'cmd-compact', kind: 'command', label: '/compact', description: 'Summarize & compact chat context', badge: 'Context' },
+        { id: 'cmd-tasks', kind: 'command', label: '/tasks', description: 'Toggle Cowork Task & Subagent Panel', badge: 'Cowork' },
+        { id: 'cmd-schedule', kind: 'command', label: '/schedule', description: 'Manage scheduled prompts', badge: 'Auto' },
+        { id: 'cmd-skills', kind: 'command', label: '/skills', description: 'Open Skills Library', badge: 'Skills' },
+        { id: 'cmd-mcp', kind: 'command', label: '/mcp', description: 'Open MCP & .mcpb Marketplace', badge: 'MCP' },
+        { id: 'cmd-export-pdf', kind: 'command', label: '/export', description: 'Export conversation to PDF', badge: 'PDF' },
+        { id: 'cmd-incognito', kind: 'command', label: '/incognito', description: 'Toggle Incognito mode', badge: 'Privacy' },
+        { id: 'cmd-clear', kind: 'command', label: '/clear', description: 'Start a fresh conversation', badge: 'Chat' },
+      ];
+      const skillItems: ComposerPopupItem[] = skills
+        .filter((s) => s.enabled)
+        .map((s) => ({
+          id: `skill-${s.name}`,
+          kind: 'skill',
+          label: `/${s.name}`,
+          description: s.description,
+          badge: 'Skill',
+          payload: s.name,
+        }));
+      return [...skillItems, ...cmds]
+        .filter((i) => !q || i.label.toLowerCase().includes(q) || i.description.toLowerCase().includes(q))
+        .slice(0, 12);
+    }
+
+    // '@' mentions: files, projects, docs, mcp servers
+    const items: ComposerPopupItem[] = [
+      ...workspaceFiles.map((f) => ({
+        id: `file-${f.relativePath}`,
+        kind: 'file' as const,
+        label: `@${f.relativePath}`,
+        description: `${Math.max(1, Math.round(f.size / 1024))} KB`,
+        badge: 'File',
+        payload: f,
+      })),
+      ...(activeProject?.knowledgeDocs || []).map((d) => ({
+        id: `doc-${d.id}`,
+        kind: 'doc' as const,
+        label: `@doc:${d.name}`,
+        description: `${Math.max(1, Math.round(d.sizeBytes / 1024))} KB`,
+        badge: 'Doc',
+        payload: d,
+      })),
+      ...projects.map((p) => ({
+        id: `proj-${p.id}`,
+        kind: 'project' as const,
+        label: `@project:${p.name}`,
+        description: p.workspacePath,
+        badge: 'Project',
+        payload: p,
+      })),
+      ...mcpServers.map((m) => ({
+        id: `mcp-${m.name}`,
+        kind: 'mcp' as const,
+        label: `@mcp:${m.name}`,
+        description: `${m.tools.length} tools`,
+        badge: 'MCP',
+        payload: m,
+      })),
+    ];
+
+    return items
+      .filter((i) => !q || i.label.toLowerCase().includes(q) || i.description.toLowerCase().includes(q))
+      .slice(0, 14);
+  }, [triggerMatch, skills, workspaceFiles, activeProject, projects, mcpServers]);
+
+  const handleSelectPopupItem = async (item: ComposerPopupItem) => {
+    if (!triggerMatch) return;
+    const before = input.slice(0, triggerMatch.tokenStart);
+
+    if (item.kind === 'command') {
+      setInput(before.trimEnd());
+      const actionMap: Record<string, SlashActionName> = {
+        'cmd-research': 'research',
+        'cmd-compact': 'compact',
+        'cmd-tasks': 'tasks',
+        'cmd-schedule': 'schedule',
+        'cmd-skills': 'skills',
+        'cmd-mcp': 'mcp',
+        'cmd-export-pdf': 'export-pdf',
+        'cmd-incognito': 'incognito',
+        'cmd-clear': 'clear',
+      };
+      const act = actionMap[item.id];
+      if (act) onRunSlashAction(act);
+      return;
+    }
+
+    if (item.kind === 'skill') {
+      setInput(`${before}Use skill ${item.payload} to `);
+      textareaRef.current?.focus();
+      return;
+    }
+
+    if (item.kind === 'file' && item.payload?.fullPath) {
+      setInput(`${before}${item.label} `);
+      const att = await window.openGravity.readFileAttachment(item.payload.fullPath);
+      if (att) {
+        setAttachments((prev) =>
+          prev.some((a) => a.path === att.path && a.name === att.name) ? prev : [...prev, att]
+        );
+      }
+      textareaRef.current?.focus();
+      return;
+    }
+
+    if (item.kind === 'project' && item.payload?.id && onSelectProjectFromMention) {
+      onSelectProjectFromMention(item.payload.id);
+      setInput(before.trimEnd());
+      textareaRef.current?.focus();
+      return;
+    }
+
+    setInput(`${before}${item.label} `);
+    textareaRef.current?.focus();
+  };
+
   const readDroppedFiles = async (fileList: FileList) => {
-    const added: AttachmentItem[] = [];
+    const payload: Array<{ name: string; path?: string; mimeType?: string; base64?: string }> = [];
     for (const file of Array.from(fileList)) {
-      const isImg = file.type.startsWith('image/');
-      if (isImg) {
-        const dataUrl = await new Promise<string>((resolve) => {
-          const reader = new FileReader();
-          reader.onload = () => resolve(String(reader.result || ''));
-          reader.readAsDataURL(file);
-        });
-        added.push({
-          id: `drop-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      const diskPath = window.openGravity.getFilePath(file);
+      if (diskPath) {
+        payload.push({ name: file.name, path: diskPath, mimeType: file.type });
+      } else {
+        const ab = await file.arrayBuffer();
+        const bytes = new Uint8Array(ab);
+        let binary = '';
+        for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
+        payload.push({
           name: file.name,
           mimeType: file.type,
-          size: file.size,
-          dataUrl,
-        });
-      } else {
-        const textContent = (await file.text()).slice(0, 100000);
-        added.push({
-          id: `drop-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-          name: file.name,
-          mimeType: file.type || 'text/plain',
-          size: file.size,
-          textContent,
+          base64: btoa(binary),
         });
       }
     }
-    if (added.length) setAttachments((prev) => [...prev, ...added]);
+    if (payload.length === 0) return;
+    const parsed = await window.openGravity.parseDroppedFiles(payload);
+    if (parsed?.length) {
+      setAttachments((prev) => [...prev, ...parsed]);
+    }
   };
 
   const handlePaste = async (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
@@ -307,13 +498,37 @@ const ComposerBox: React.FC<ComposerBoxProps> = ({
     >
       {isDragging && (
         <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center rounded-composer bg-claude-bg/85 text-xs font-medium text-claude-accent">
-          Drop files here to attach
+          Drop files, PDF, DOCX, XLSX, or images here
         </div>
       )}
 
-      {/* Active Mode Badges (Web / Incognito) */}
-      {(webEnabled || incognito) && (
+      {triggerMatch && popupItems.length > 0 && (
+        <MentionSlashPopup
+          mode={triggerMatch.mode}
+          items={popupItems}
+          selectedIndex={popupSelIdx}
+          onHover={setPopupSelIdx}
+          onSelect={handleSelectPopupItem}
+        />
+      )}
+
+      {/* Active Mode Badges (Research / Web / Incognito) */}
+      {(researchMode || webEnabled || incognito) && (
         <div className="flex flex-wrap items-center gap-1.5 px-4 pt-2.5">
+          {researchMode && (
+            <span className="inline-flex items-center gap-1 rounded-full bg-claude-accentSoft px-2 py-0.5 text-[11px] font-medium text-claude-accent">
+              <Telescope className="h-3 w-3" />
+              Deep Research on
+              <button
+                type="button"
+                aria-label="Disable deep research mode"
+                onClick={onToggleResearchMode}
+                className="ml-0.5 hover:opacity-75"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </span>
+          )}
           {webEnabled && (
             <span className="inline-flex items-center gap-1 rounded-full bg-claude-accentSoft px-2 py-0.5 text-[11px] font-medium text-claude-accent">
               <Globe className="h-3 w-3" />
@@ -359,6 +574,13 @@ const ComposerBox: React.FC<ComposerBoxProps> = ({
                 <FileText className="h-3.5 w-3.5 text-claude-accent" />
               )}
               <span className="max-w-[140px] truncate text-claude-textSecondary">{att.name}</span>
+              {att.docMeta && (
+                <span className="rounded bg-claude-bg px-1 py-0.5 text-[9px] text-claude-textMuted">
+                  {att.docMeta.format}
+                  {att.docMeta.pages ? ` ${att.docMeta.pages}p` : ''}
+                  {att.docMeta.sheets ? ` ${att.docMeta.sheets}sh` : ''}
+                </span>
+              )}
               <button
                 type="button"
                 aria-label={`Remove ${att.name}`}
@@ -378,11 +600,34 @@ const ComposerBox: React.FC<ComposerBoxProps> = ({
         value={input}
         onPaste={handlePaste}
         onChange={(e) => {
+          setPopupDismissed(false);
           setInput(e.target.value);
           e.target.style.height = 'auto';
           e.target.style.height = `${Math.min(e.target.scrollHeight, 220)}px`;
         }}
         onKeyDown={(e) => {
+          if (triggerMatch && popupItems.length > 0) {
+            if (e.key === 'ArrowDown') {
+              e.preventDefault();
+              setPopupSelIdx((i) => (i + 1) % popupItems.length);
+              return;
+            }
+            if (e.key === 'ArrowUp') {
+              e.preventDefault();
+              setPopupSelIdx((i) => (i - 1 + popupItems.length) % popupItems.length);
+              return;
+            }
+            if (e.key === 'Enter' || e.key === 'Tab') {
+              e.preventDefault();
+              handleSelectPopupItem(popupItems[popupSelIdx] || popupItems[0]);
+              return;
+            }
+            if (e.key === 'Escape') {
+              e.preventDefault();
+              setPopupDismissed(true);
+              return;
+            }
+          }
           if (e.key === 'Enter' && !e.shiftKey) {
             e.preventDefault();
             onSend();
@@ -391,7 +636,7 @@ const ComposerBox: React.FC<ComposerBoxProps> = ({
             onArrowUpEmpty();
           }
         }}
-        placeholder={placeholder}
+        placeholder={`${placeholder} (Type / for commands & skills, @ for files)`}
         className="w-full resize-none bg-transparent px-4 pt-3.5 text-[15px] leading-relaxed text-claude-text placeholder:text-claude-textMuted focus:outline-none"
       />
 
@@ -408,6 +653,8 @@ const ComposerBox: React.FC<ComposerBoxProps> = ({
             skills={skills}
             webEnabled={webEnabled}
             onToggleWeb={onToggleWeb}
+            researchMode={researchMode}
+            onToggleResearchMode={onToggleResearchMode}
             incognito={incognito}
             onToggleIncognito={onToggleIncognito}
           />
@@ -426,9 +673,58 @@ const ComposerBox: React.FC<ComposerBoxProps> = ({
             onSelectStyle={onSelectStyle}
             onManageStyles={onManageStyles}
           />
+
+          <button
+            type="button"
+            onClick={onToggleResearchMode}
+            aria-label="Toggle deep research mode"
+            className={`flex h-7 items-center gap-1 rounded-lg px-2 text-xs transition ${
+              researchMode
+                ? 'bg-claude-accentSoft font-medium text-claude-accent'
+                : 'text-claude-textMuted hover:bg-claude-surfaceHover hover:text-claude-text'
+            }`}
+          >
+            <Telescope className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">Research</span>
+          </button>
         </div>
 
         <div className="flex items-center gap-1.5">
+          {/* Context Token Meter + Compact */}
+          {estimatedTokens > 0 && (
+            <div className="hidden items-center gap-1.5 rounded-lg border border-claude-border bg-claude-bg/50 px-2 py-1 text-[10px] text-claude-textMuted md:flex">
+              <div className="h-1.5 w-10 overflow-hidden rounded-full bg-claude-surface">
+                <div
+                  className={`h-full transition-all ${
+                    contextPct >= 85
+                      ? 'bg-red-400'
+                      : contextPct >= 65
+                      ? 'bg-amber-400'
+                      : 'bg-claude-accent'
+                  }`}
+                  style={{ width: `${contextPct}%` }}
+                />
+              </div>
+              <span className="font-mono">
+                {estimatedTokens >= 1000
+                  ? `${(estimatedTokens / 1000).toFixed(1)}k`
+                  : estimatedTokens}
+                /{Math.round(contextLimit / 1000)}k
+              </span>
+              {canCompact && (
+                <button
+                  type="button"
+                  disabled={isCompacting}
+                  onClick={onCompactChat}
+                  aria-label="Compact conversation context"
+                  className="ml-0.5 inline-flex items-center gap-0.5 rounded bg-claude-surface px-1.5 py-0.5 text-[10px] font-medium text-claude-accent hover:bg-claude-surfaceHover disabled:opacity-50"
+                >
+                  <Minimize2 className="h-2.5 w-2.5" />
+                  {isCompacting ? '...' : 'Compact'}
+                </button>
+              )}
+            </div>
+          )}
           {/* Model Picker Dropdown */}
           <div className="relative">
             <button
@@ -551,20 +847,29 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   onChangeThinking,
   webEnabled,
   onToggleWeb,
+  researchMode,
+  onToggleResearchMode,
   incognito,
   onToggleIncognito,
   skills,
   mcpServers,
   onToggleMcpServer,
+  projects,
   activeProject,
   isStreaming,
+  isCompacting,
   userName,
+  draftAppendText,
+  onClearDraftAppendText,
   onSendMessage,
   onEditMessage,
   onRetryMessage,
   onSelectBranchLeaf,
   onFeedback,
   onStopStreaming,
+  onCompactChat,
+  onRunSlashAction,
+  onSelectProjectFromMention,
   onOpenArtifact,
   onSyncArtifacts,
   onToolDecision,
@@ -581,6 +886,27 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
   const userScrolledUpRef = useRef(false);
+
+  useEffect(() => {
+    if (draftAppendText) {
+      setInput((prev) => (prev ? `${prev}\n${draftAppendText}` : draftAppendText));
+      onClearDraftAppendText?.();
+    }
+  }, [draftAppendText]);
+
+  const estimatedTokens = useMemo(() => {
+    let chars = input.length;
+    for (const m of threadMessages) {
+      chars += (m.content?.length || 0) + (m.thinking?.length || 0);
+      for (const a of m.attachments || []) {
+        chars += a.textContent?.length || 0;
+      }
+    }
+    for (const a of attachments) {
+      chars += a.textContent?.length || 0;
+    }
+    return Math.ceil(chars / 4);
+  }, [threadMessages, input, attachments]);
 
   const handleScroll = () => {
     const el = scrollContainerRef.current;
@@ -755,11 +1081,21 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
               onChangeThinking={onChangeThinking}
               webEnabled={webEnabled}
               onToggleWeb={onToggleWeb}
+              researchMode={researchMode}
+              onToggleResearchMode={onToggleResearchMode}
               incognito={incognito}
               onToggleIncognito={onToggleIncognito}
               skills={skills}
               mcpServers={mcpServers}
               onToggleMcpServer={onToggleMcpServer}
+              projects={projects}
+              activeProject={activeProject}
+              estimatedTokens={estimatedTokens}
+              canCompact={false}
+              isCompacting={isCompacting}
+              onCompactChat={onCompactChat}
+              onRunSlashAction={onRunSlashAction}
+              onSelectProjectFromMention={onSelectProjectFromMention}
               isStreaming={isStreaming}
               onSend={handleSubmit}
               onStop={onStopStreaming}
@@ -851,7 +1187,14 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                               className="inline-flex items-center gap-1.5 rounded-lg border border-claude-border bg-black/20 px-2.5 py-1 text-xs text-claude-textSecondary"
                             >
                               <FileText className="h-3.5 w-3.5 text-claude-accent" />
-                              {att.name}
+                              <span>{att.name}</span>
+                              {att.docMeta && (
+                                <span className="rounded bg-claude-bg px-1 py-0.5 text-[9px] text-claude-textMuted">
+                                  {att.docMeta.format}
+                                  {att.docMeta.pages ? ` ${att.docMeta.pages}p` : ''}
+                                  {att.docMeta.sheets ? ` ${att.docMeta.sheets}sh` : ''}
+                                </span>
+                              )}
                             </div>
                           )
                         )}
@@ -1011,11 +1354,21 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
             onChangeThinking={onChangeThinking}
             webEnabled={webEnabled}
             onToggleWeb={onToggleWeb}
+            researchMode={researchMode}
+            onToggleResearchMode={onToggleResearchMode}
             incognito={incognito}
             onToggleIncognito={onToggleIncognito}
             skills={skills}
             mcpServers={mcpServers}
             onToggleMcpServer={onToggleMcpServer}
+            projects={projects}
+            activeProject={activeProject}
+            estimatedTokens={estimatedTokens}
+            canCompact={threadMessages.length >= 4}
+            isCompacting={isCompacting}
+            onCompactChat={onCompactChat}
+            onRunSlashAction={onRunSlashAction}
+            onSelectProjectFromMention={onSelectProjectFromMention}
             isStreaming={isStreaming}
             onSend={handleSubmit}
             onStop={onStopStreaming}

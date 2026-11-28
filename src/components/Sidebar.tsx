@@ -19,6 +19,7 @@ import {
   ChevronDown,
   ArrowDownCircle,
   RefreshCw,
+  Clock,
 } from 'lucide-react';
 import { Conversation, Project, ThemeMode, UpdateState } from '../types';
 
@@ -36,12 +37,16 @@ interface SidebarProps {
   activeProjectId: string | null;
   onSelectProject: (id: string | null) => void;
   onOpenProjectsModal: () => void;
+  onOpenSkillsModal: () => void;
+  onOpenScheduledModal: () => void;
   onOpenMcpModal: () => void;
   onOpenSettingsModal: (tab?: string) => void;
   onOpenCommandPalette: () => void;
   onOpenSpotlight: () => void;
   onOpenArtifacts?: () => void;
   hasArtifacts: boolean;
+  skillsCount?: number;
+  scheduledCount?: number;
   theme: ThemeMode;
   onToggleTheme: () => void;
   userName: string;
@@ -75,12 +80,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
   activeProjectId,
   onSelectProject,
   onOpenProjectsModal,
+  onOpenSkillsModal,
+  onOpenScheduledModal,
   onOpenMcpModal,
   onOpenSettingsModal,
   onOpenCommandPalette,
   onOpenSpotlight,
   onOpenArtifacts,
   hasArtifacts,
+  skillsCount = 0,
+  scheduledCount = 0,
   theme,
   onToggleTheme,
   userName,
@@ -198,11 +207,34 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
         <button
           type="button"
-          onClick={() => onOpenSettingsModal('skills')}
-          className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-xs text-claude-textSecondary transition hover:bg-claude-surfaceHover hover:text-claude-text"
+          onClick={onOpenSkillsModal}
+          className="flex w-full items-center justify-between gap-2.5 rounded-lg px-2.5 py-1.5 text-xs text-claude-textSecondary transition hover:bg-claude-surfaceHover hover:text-claude-text"
         >
-          <Sparkles className="h-3.5 w-3.5 shrink-0 text-claude-textMuted" />
-          <span>Skills</span>
+          <span className="flex items-center gap-2.5">
+            <Sparkles className="h-3.5 w-3.5 shrink-0 text-claude-accent" />
+            <span>Skills</span>
+          </span>
+          {skillsCount > 0 && (
+            <span className="rounded bg-claude-surface px-1.5 py-0.5 text-[10px] text-claude-textMuted">
+              {skillsCount}
+            </span>
+          )}
+        </button>
+
+        <button
+          type="button"
+          onClick={onOpenScheduledModal}
+          className="flex w-full items-center justify-between gap-2.5 rounded-lg px-2.5 py-1.5 text-xs text-claude-textSecondary transition hover:bg-claude-surfaceHover hover:text-claude-text"
+        >
+          <span className="flex items-center gap-2.5">
+            <Clock className="h-3.5 w-3.5 shrink-0 text-claude-textMuted" />
+            <span>Scheduled</span>
+          </span>
+          {scheduledCount > 0 && (
+            <span className="rounded bg-claude-accentSoft px-1.5 py-0.5 text-[10px] text-claude-accent">
+              {scheduledCount}
+            </span>
+          )}
         </button>
       </div>
 
@@ -349,12 +381,23 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 type="button"
                 onClick={() => {
                   setShowUserMenu(false);
-                  onOpenSettingsModal('skills');
+                  onOpenSkillsModal();
                 }}
                 className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-claude-textSecondary hover:bg-claude-surfaceHover hover:text-claude-text"
               >
-                <Sparkles className="h-3.5 w-3.5" />
-                <span>Skills</span>
+                <Sparkles className="h-3.5 w-3.5 text-claude-accent" />
+                <span>Skills Library</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowUserMenu(false);
+                  onOpenScheduledModal();
+                }}
+                className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-claude-textSecondary hover:bg-claude-surfaceHover hover:text-claude-text"
+              >
+                <Clock className="h-3.5 w-3.5" />
+                <span>Scheduled Tasks</span>
               </button>
               <button
                 type="button"

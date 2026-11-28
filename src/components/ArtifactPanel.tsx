@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   X,
   Code2,
@@ -10,6 +10,8 @@ import {
   Maximize2,
   Minimize2,
   Layers,
+  Pencil,
+  Save,
 } from 'lucide-react';
 import { marked } from 'marked';
 import { ArtifactItem } from '../types';
@@ -18,6 +20,7 @@ interface ArtifactPanelProps {
   artifacts: ArtifactItem[];
   activeArtifactId: string | null;
   onSelectArtifact: (id: string) => void;
+  onUpdateArtifact?: (artifactId: string, newContent: string) => void;
   onClose: () => void;
 }
 
@@ -25,17 +28,25 @@ export const ArtifactPanel: React.FC<ArtifactPanelProps> = ({
   artifacts,
   activeArtifactId,
   onSelectArtifact,
+  onUpdateArtifact,
   onClose,
 }) => {
-  const [tab, setTab] = useState<'preview' | 'code'>('preview');
+  const [tab, setTab] = useState<'preview' | 'code' | 'edit'>('preview');
   const [copied, setCopied] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [reloadNonce, setReloadNonce] = useState(0);
+  const [draftCode, setDraftCode] = useState('');
 
   const active = useMemo(
     () => artifacts.find((a) => a.id === activeArtifactId) || artifacts[artifacts.length - 1],
     [artifacts, activeArtifactId]
   );
+
+  useEffect(() => {
+    if (active) {
+      setDraftCode(active.content);
+    }
+  }, [active?.id, active?.content]);
 
   const iframeSrcDoc = useMemo(() => {
     if (!active) return '';
@@ -168,8 +179,8 @@ ReactDOM.createRoot(document.getElementById('root')).render(React.createElement(
         </div>
 
         <div className="flex items-center gap-1">
-          {canVisualPreview && (
-            <div className="mr-1.5 flex rounded-lg border border-claude-border bg-claude-bg p-0.5">
+          <div className="mr-1.5 flex rounded-lg border border-claude-border bg-claude-bg p-0.5">
+            {canVisualPreview && (
               <button
                 type="button"
                 onClick={() => setTab('preview')}
@@ -183,21 +194,39 @@ ReactDOM.createRoot(document.getElementById('root')).render(React.createElement(
                 <Eye className="h-3.5 w-3.5" />
                 Preview
               </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setTab('code')}
+              aria-label="View artifact code"
+              className={`flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium transition ${
+                tab === 'code'
+                  ? 'bg-claude-surface text-claude-text'
+                  : 'text-claude-textMuted hover:text-claude-text'
+              }`}
+            >
+              <Code2 className="h-3.5 w-3.5" />
+              Code
+            </button>
+            {onUpdateArtifact && (
               <button
                 type="button"
-                onClick={() => setTab('code')}
-                aria-label="View artifact code"
+                onClick={() => {
+                  setDraftCode(active.content);
+                  setTab('edit');
+                }}
+                aria-label="Edit artifact code inline"
                 className={`flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium transition ${
-                  tab === 'code'
+                  tab === 'edit'
                     ? 'bg-claude-surface text-claude-text'
                     : 'text-claude-textMuted hover:text-claude-text'
                 }`}
               >
-                <Code2 className="h-3.5 w-3.5" />
-                Code
+                <Pencil className="h-3.5 w-3.5" />
+                Edit
               </button>
-            </div>
-          )}
+            )}
+          </div>
 
           <button
             type="button"
@@ -244,7 +273,54 @@ ReactDOM.createRoot(document.getElementById('root')).render(React.createElement(
 
       {/* Body */}
       <div className="flex-1 overflow-auto bg-claude-bg">
-        {tab === 'preview' && canVisualPreview ? (
+        {tab === 'edit' && onUpdateArtifact ? (
+          <div className="flex h-full flex-col">
+            <div className="flex items-center justify-between border-b border-claude-border bg-claude-surface/50 px-4 py-2 text-xs">
+              <span className="text-claude-textMuted">
+                Inline edit • Saving updates live preview to v{active.version + 1}
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setDraftCode(active.content)}
+                  className="rounded-lg border border-claude-border px-2.5 py-1 text-claude-textSecondary hover:bg-claude-surfaceHover"
+                >
+                  Reset
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onUpdateArtifact(active.id, draftCode);
+                    setTab(canVisualPreview ? 'preview' : 'code');
+                    setReloadNonce((n) => n + 1);
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-claude-accent px-3 py-1 font-medium text-white hover:bg-claude-accentHover"
+                >
+                  <Save className="h-3.5 w-3.5" />
+                  Save &amp; Preview
+                </button>
+              </div>
+            </div>
+            <textarea
+              value={draftCode}
+              onChange={(e) => setDraftCode(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Tab') {
+                  e.preventDefault();
+                  const start = e.currentTarget.selectionStart;
+                  const end = e.currentTarget.selectionEnd;
+                  const next = draftCode.slice(0, start) + '  ' + draftCode.slice(end);
+                  setDraftCode(next);
+                  window.requestAnimationFrame(() => {
+                    e.currentTarget.selectionStart = e.currentTarget.selectionEnd = start + 2;
+                  });
+                }
+              }}
+              spellCheck={false}
+              className="flex-1 resize-none bg-claude-code p-4 font-mono text-xs leading-relaxed text-claude-text focus:outline-none"
+            />
+          </div>
+        ) : tab === 'preview' && canVisualPreview ? (
           active.type === 'markdown' ? (
             <div
               className="claude-prose mx-auto max-w-2xl p-6"

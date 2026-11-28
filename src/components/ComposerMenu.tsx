@@ -16,6 +16,7 @@ import {
   Brain,
   Check,
   ChevronDown,
+  Telescope,
 } from 'lucide-react';
 import {
   AgentMode,
@@ -33,6 +34,8 @@ interface PlusMenuProps {
   skills: SkillItem[];
   webEnabled: boolean;
   onToggleWeb: () => void;
+  researchMode: boolean;
+  onToggleResearchMode: () => void;
   incognito: boolean;
   onToggleIncognito: () => void;
 }
@@ -45,6 +48,8 @@ export const PlusMenu: React.FC<PlusMenuProps> = ({
   skills,
   webEnabled,
   onToggleWeb,
+  researchMode,
+  onToggleResearchMode,
   incognito,
   onToggleIncognito,
 }) => {
@@ -119,6 +124,21 @@ export const PlusMenu: React.FC<PlusMenuProps> = ({
                 <span>Web search</span>
               </span>
               {webEnabled && <Check className="h-3.5 w-3.5 text-claude-accent" />}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                onToggleResearchMode();
+                setOpen(false);
+              }}
+              className="flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-claude-textSecondary transition hover:bg-claude-surfaceHover hover:text-claude-text"
+            >
+              <span className="flex items-center gap-2.5">
+                <Telescope className={`h-3.5 w-3.5 ${researchMode ? 'text-claude-accent' : 'text-claude-textMuted'}`} />
+                <span>Deep research</span>
+              </span>
+              {researchMode && <Check className="h-3.5 w-3.5 text-claude-accent" />}
             </button>
 
             <button

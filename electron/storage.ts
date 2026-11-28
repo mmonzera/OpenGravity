@@ -56,22 +56,22 @@ export const BUILTIN_STYLES: StyleRecord[] = [
 ];
 
 export const DEFAULT_OPENCODE_GO_MODELS = [
-  { id: 'opencode-go/gemini-4-argon', label: 'Gemini 4 Argon', provider: 'opencode-go', supportsThinking: true, supportsVision: true, description: 'OpenCode Go • Fast frontier reasoning' },
-  { id: 'opencode-go/claude-haiku-5-5', label: 'Claude Haiku 5.5', provider: 'opencode-go', supportsThinking: true, supportsVision: true, description: 'OpenCode Go • Claude Haiku 5.5' },
-  { id: 'opencode-go/gpt-6-luna', label: 'GPT-6 Luna', provider: 'opencode-go', supportsThinking: true, supportsVision: true, description: 'OpenCode Go • Flagship coding & reasoning' },
-  { id: 'opencode-go/gpt-5.6-luna', label: 'GPT-5.6 Luna', provider: 'opencode-go', supportsThinking: true, supportsVision: true, description: 'OpenCode Go • Balanced' },
-  { id: 'opencode-go/deepseek-v4-pro', label: 'DeepSeek V4 Pro', provider: 'opencode-go', supportsThinking: true, description: 'OpenCode Go • Deep engineering' },
-  { id: 'opencode-go/deepseek-v4.1-flash', label: 'DeepSeek V4.1 Flash', provider: 'opencode-go', supportsThinking: false, description: 'OpenCode Go • High-speed coding' },
-  { id: 'opencode-go/kimi-k3.1-pro', label: 'Kimi K3.1 Pro', provider: 'opencode-go', supportsThinking: true, description: 'OpenCode Go • Long context agentic' },
-  { id: 'opencode-go/kimi-k2.7-code', label: 'Kimi K2.7 Code', provider: 'opencode-go', supportsThinking: true, description: 'OpenCode Go • Code specialist' },
-  { id: 'opencode-go/qwen4-max', label: 'Qwen 4 Max', provider: 'opencode-go', supportsThinking: true, description: 'OpenCode Go • Qwen flagship' },
-  { id: 'opencode-go/qwen3.8-max', label: 'Qwen 3.8 Max', provider: 'opencode-go', supportsThinking: true, description: 'OpenCode Go • Qwen 3.8' },
-  { id: 'opencode-go/grok-4.7', label: 'Grok 4.7', provider: 'opencode-go', supportsThinking: true, description: 'OpenCode Go • xAI Grok' },
-  { id: 'opencode-go/glm-5.3', label: 'GLM 5.3', provider: 'opencode-go', supportsThinking: true, description: 'OpenCode Go • Zhipu GLM' },
-  { id: 'opencode-go/minimax-m3', label: 'MiniMax M3', provider: 'opencode-go', supportsThinking: true, description: 'OpenCode Go • MiniMax' },
-  { id: 'opencode-go/hy4', label: 'Hunyuan 4', provider: 'opencode-go', supportsThinking: true, description: 'OpenCode Go • Tencent HY4' },
-  { id: 'opencode-go/beam-free', label: 'Beam (Free)', provider: 'opencode-go', isFree: true, description: 'OpenCode Go • Free tier' },
-  { id: 'opencode-go/hy4-flash-free', label: 'HY4 Flash (Free)', provider: 'opencode-go', isFree: true, description: 'OpenCode Go • Free tier' },
+  { id: 'opencode-go/gemini-4-argon', label: 'Gemini 4 Argon', provider: 'opencode-go', supportsThinking: true, supportsVision: true, contextWindow: 200000, description: 'OpenCode Go • Fast frontier reasoning' },
+  { id: 'opencode-go/claude-haiku-5-5', label: 'Claude Haiku 5.5', provider: 'opencode-go', supportsThinking: true, supportsVision: true, contextWindow: 200000, description: 'OpenCode Go • Claude Haiku 5.5' },
+  { id: 'opencode-go/gpt-6-luna', label: 'GPT-6 Luna', provider: 'opencode-go', supportsThinking: true, supportsVision: true, contextWindow: 128000, description: 'OpenCode Go • Flagship coding & reasoning' },
+  { id: 'opencode-go/gpt-5.6-luna', label: 'GPT-5.6 Luna', provider: 'opencode-go', supportsThinking: true, supportsVision: true, contextWindow: 128000, description: 'OpenCode Go • Balanced' },
+  { id: 'opencode-go/deepseek-v4-pro', label: 'DeepSeek V4 Pro', provider: 'opencode-go', supportsThinking: true, contextWindow: 128000, description: 'OpenCode Go • Deep engineering' },
+  { id: 'opencode-go/deepseek-v4.1-flash', label: 'DeepSeek V4.1 Flash', provider: 'opencode-go', supportsThinking: false, contextWindow: 128000, description: 'OpenCode Go • High-speed coding' },
+  { id: 'opencode-go/kimi-k3.1-pro', label: 'Kimi K3.1 Pro', provider: 'opencode-go', supportsThinking: true, contextWindow: 200000, description: 'OpenCode Go • Long context agentic' },
+  { id: 'opencode-go/kimi-k2.7-code', label: 'Kimi K2.7 Code', provider: 'opencode-go', supportsThinking: true, contextWindow: 128000, description: 'OpenCode Go • Code specialist' },
+  { id: 'opencode-go/qwen4-max', label: 'Qwen 4 Max', provider: 'opencode-go', supportsThinking: true, contextWindow: 128000, description: 'OpenCode Go • Qwen flagship' },
+  { id: 'opencode-go/qwen3.8-max', label: 'Qwen 3.8 Max', provider: 'opencode-go', supportsThinking: true, contextWindow: 128000, description: 'OpenCode Go • Qwen 3.8' },
+  { id: 'opencode-go/grok-4.7', label: 'Grok 4.7', provider: 'opencode-go', supportsThinking: true, contextWindow: 128000, description: 'OpenCode Go • xAI Grok' },
+  { id: 'opencode-go/glm-5.3', label: 'GLM 5.3', provider: 'opencode-go', supportsThinking: true, contextWindow: 128000, description: 'OpenCode Go • Zhipu GLM' },
+  { id: 'opencode-go/minimax-m3', label: 'MiniMax M3', provider: 'opencode-go', supportsThinking: true, contextWindow: 128000, description: 'OpenCode Go • MiniMax' },
+  { id: 'opencode-go/hy4', label: 'Hunyuan 4', provider: 'opencode-go', supportsThinking: true, contextWindow: 128000, description: 'OpenCode Go • Tencent HY4' },
+  { id: 'opencode-go/beam-free', label: 'Beam (Free)', provider: 'opencode-go', isFree: true, contextWindow: 128000, description: 'OpenCode Go • Free tier' },
+  { id: 'opencode-go/hy4-flash-free', label: 'HY4 Flash (Free)', provider: 'opencode-go', isFree: true, contextWindow: 128000, description: 'OpenCode Go • Free tier' },
 ];
 
 export const DEFAULT_SETTINGS = {
@@ -87,6 +87,7 @@ export const DEFAULT_SETTINGS = {
   spotlightShortcut: 'Alt+Space',
   autoApproveSafeTools: true,
   autoCheckUpdates: true,
+  autoCompactContext: true,
   memoryEnabled: true,
   autoExtractMemory: true,
   disabledSkills: [] as string[],
@@ -306,7 +307,51 @@ export class StorageManager {
         builtin INTEGER DEFAULT 0,
         created_at INTEGER NOT NULL
       );
+
+      CREATE TABLE IF NOT EXISTS scheduled_tasks (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        prompt TEXT NOT NULL,
+        schedule_type TEXT NOT NULL,
+        interval_minutes INTEGER,
+        time_of_day TEXT,
+        day_of_week INTEGER,
+        run_at INTEGER,
+        project_id TEXT,
+        model TEXT,
+        enabled INTEGER DEFAULT 1,
+        last_run_at INTEGER,
+        next_run_at INTEGER NOT NULL,
+        last_conv_id TEXT,
+        last_status TEXT,
+        last_error TEXT,
+        created_at INTEGER NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS usage_logs (
+        id TEXT PRIMARY KEY,
+        conversation_id TEXT NOT NULL,
+        model TEXT NOT NULL,
+        prompt_tokens INTEGER NOT NULL,
+        completion_tokens INTEGER NOT NULL,
+        total_tokens INTEGER NOT NULL,
+        duration_ms INTEGER NOT NULL,
+        created_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_usage_created ON usage_logs(created_at DESC);
     `);
+
+    this.ensureColumn('conversations', 'research_mode', 'INTEGER DEFAULT 0');
+    this.ensureColumn('conversations', 'tasks_json', "TEXT DEFAULT '[]'");
+    this.ensureColumn('conversations', 'subagents_json', "TEXT DEFAULT '[]'");
+    this.ensureColumn('conversations', 'compacted_from_count', 'INTEGER DEFAULT 0');
+  }
+
+  private ensureColumn(table: string, column: string, definition: string) {
+    const cols = this.all(`PRAGMA table_info(${table})`);
+    if (!cols.some((c: any) => c.name === column)) {
+      this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+    }
   }
 
   private seedBuiltinStyles() {
@@ -527,7 +572,11 @@ export class StorageManager {
         thinking: c.thinking || 'med',
         incognito: Boolean(c.incognito),
         webEnabled: Boolean(c.web_enabled),
+        researchMode: Boolean(c.research_mode),
         autoTitled: Boolean(c.auto_titled),
+        compactedFromCount: Number(c.compacted_from_count || 0),
+        tasks: safeJsonParse(c.tasks_json, []),
+        subagents: safeJsonParse(c.subagents_json, []),
         artifacts: safeJsonParse(c.artifacts_json, []),
         messages: msgs,
         createdAt: c.created_at,
@@ -572,8 +621,8 @@ export class StorageManager {
       const msgs: any[] = Array.isArray(c.messages) ? c.messages : [];
       const fallbackLeaf = msgs.length ? msgs[msgs.length - 1].id : null;
       this.run(
-        `INSERT INTO conversations (id, title, project_id, model, agent_mode, starred, opencode_session_id, active_leaf_id, style_id, thinking, incognito, web_enabled, auto_titled, artifacts_json, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO conversations (id, title, project_id, model, agent_mode, starred, opencode_session_id, active_leaf_id, style_id, thinking, incognito, web_enabled, research_mode, auto_titled, compacted_from_count, tasks_json, subagents_json, artifacts_json, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           c.id,
           c.title || 'New Chat',
@@ -587,7 +636,11 @@ export class StorageManager {
           c.thinking || 'med',
           c.incognito ? 1 : 0,
           c.webEnabled ? 1 : 0,
+          c.researchMode ? 1 : 0,
           c.autoTitled ? 1 : 0,
+          Number(c.compactedFromCount || 0),
+          JSON.stringify(c.tasks || []),
+          JSON.stringify(c.subagents || []),
           JSON.stringify(c.artifacts || []),
           c.createdAt || Date.now(),
           c.updatedAt || Date.now(),
@@ -713,6 +766,86 @@ export class StorageManager {
   deleteStyle(id: string): StyleRecord[] {
     this.run(`DELETE FROM styles WHERE id = ? AND builtin = 0`, [id]);
     return this.listStyles();
+  }
+
+  upsertConversation(conv: any) {
+    const existing = this.state.conversations || [];
+    const without = existing.filter((c) => c.id !== conv.id);
+    this.saveConversations([conv, ...without]);
+  }
+
+  recordUsage(entry: {
+    conversationId: string;
+    model: string;
+    promptTokens: number;
+    completionTokens: number;
+    durationMs: number;
+  }) {
+    const p = Math.max(0, Math.round(entry.promptTokens || 0));
+    const c = Math.max(0, Math.round(entry.completionTokens || 0));
+    const total = p + c;
+    const id = `usg-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    this.run(
+      `INSERT INTO usage_logs (id, conversation_id, model, prompt_tokens, completion_tokens, total_tokens, duration_ms, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      [id, entry.conversationId, entry.model, p, c, total, Math.max(0, Math.round(entry.durationMs || 0)), Date.now()]
+    );
+  }
+
+  getUsageSummary() {
+    const totals = this.get(
+      `SELECT COUNT(*) AS turns,
+              COALESCE(SUM(prompt_tokens), 0) AS promptTokens,
+              COALESCE(SUM(completion_tokens), 0) AS completionTokens,
+              COALESCE(SUM(total_tokens), 0) AS totalTokens
+       FROM usage_logs`
+    );
+    const byModelRows = this.all(
+      `SELECT model,
+              COUNT(*) AS turns,
+              COALESCE(SUM(prompt_tokens), 0) AS promptTokens,
+              COALESCE(SUM(completion_tokens), 0) AS completionTokens,
+              COALESCE(SUM(total_tokens), 0) AS totalTokens
+       FROM usage_logs
+       GROUP BY model
+       ORDER BY totalTokens DESC`
+    );
+    const recentRows = this.all(
+      `SELECT id, conversation_id AS conversationId, model,
+              prompt_tokens AS promptTokens, completion_tokens AS completionTokens,
+              total_tokens AS totalTokens, duration_ms AS durationMs, created_at AS createdAt
+       FROM usage_logs
+       ORDER BY created_at DESC
+       LIMIT 30`
+    );
+    return {
+      totalTurns: Number(totals?.turns || 0),
+      totalPromptTokens: Number(totals?.promptTokens || 0),
+      totalCompletionTokens: Number(totals?.completionTokens || 0),
+      totalTokens: Number(totals?.totalTokens || 0),
+      byModel: byModelRows.map((r) => ({
+        model: String(r.model),
+        turns: Number(r.turns || 0),
+        promptTokens: Number(r.promptTokens || 0),
+        completionTokens: Number(r.completionTokens || 0),
+        totalTokens: Number(r.totalTokens || 0),
+      })),
+      recentLogs: recentRows.map((r) => ({
+        id: String(r.id),
+        conversationId: String(r.conversationId),
+        model: String(r.model),
+        promptTokens: Number(r.promptTokens || 0),
+        completionTokens: Number(r.completionTokens || 0),
+        totalTokens: Number(r.totalTokens || 0),
+        durationMs: Number(r.durationMs || 0),
+        createdAt: Number(r.createdAt || 0),
+      })),
+    };
+  }
+
+  clearUsageLogs() {
+    this.run(`DELETE FROM usage_logs`);
+    return this.getUsageSummary();
   }
 }
 

@@ -31,7 +31,16 @@ export interface OpenGravityAPI {
   captureScreenshot: () => Promise<string | null>;
   pickDirectory: () => Promise<string | null>;
   pickFiles: () => Promise<any[]>;
+  getFilePath: (file: File) => string;
+  parseDroppedFiles: (
+    files: Array<{ name: string; path?: string; mimeType?: string; base64?: string }>
+  ) => Promise<any[]>;
+  listWorkspaceFiles: (workspacePath?: string) => Promise<Array<{ relativePath: string; fullPath: string; size: number }>>;
+  readFileAttachment: (filePath: string) => Promise<any | null>;
   saveArtifactToFile: (defaultName: string, content: string) => Promise<string | null>;
+  chatCompact: (payload: { transcript: string; model?: string }) => Promise<string>;
+  chatExportPdf: (payload: { title: string; htmlBody: string; defaultName: string }) => Promise<string | null>;
+  runSubagent: (payload: { role: string; task: string; workspacePath?: string; model?: string }) => Promise<string>;
   mcpListServers: () => Promise<any[]>;
   mcpReload: () => Promise<any[]>;
   mcpConnect: (name: string) => Promise<any>;
@@ -42,6 +51,8 @@ export interface OpenGravityAPI {
   mcpListHub: () => Promise<any>;
   mcpAddHubServer: (payload: any) => Promise<any>;
   mcpToggleHubServer: (name: string, disabled: boolean) => Promise<any>;
+  mcpSearchRegistry: (query: string) => Promise<any[]>;
+  mcpInstallBundle: (bundlePath?: string) => Promise<{ installedName?: string; hubState: any; canceled?: boolean }>;
   memoryList: (projectId?: string) => Promise<any[]>;
   memoryAdd: (payload: {
     text: string;
@@ -60,6 +71,7 @@ export interface OpenGravityAPI {
     model?: string;
   }) => Promise<{ add: Array<{ text: string; scope: 'global' | 'project' }>; update: Array<{ id: string; text: string }>; delete: string[] }>;
   skillsList: () => Promise<any[]>;
+  skillsTemplates: () => Promise<Array<{ name: string; description: string; instructions: string }>>;
   skillsToggle: (name: string, enabled: boolean) => Promise<any[]>;
   skillsSave: (payload: { name: string; description: string; instructions: string }) => Promise<any[]>;
   skillsDelete: (name: string) => Promise<any[]>;
@@ -73,6 +85,14 @@ export interface OpenGravityAPI {
   stylesSave: (payload: { id?: string; name: string; instructions: string }) => Promise<any[]>;
   stylesDelete: (id: string) => Promise<any[]>;
   stylesGenerateFromSample: (payload: { sample: string; model?: string }) => Promise<string>;
+  schedulerList: () => Promise<any[]>;
+  schedulerSave: (payload: any) => Promise<any[]>;
+  schedulerDelete: (id: string) => Promise<any[]>;
+  schedulerToggle: (id: string, enabled: boolean) => Promise<any[]>;
+  schedulerRunNow: (id: string) => Promise<{ ok: boolean; conversationId?: string; error?: string }>;
+  onSchedulerEvent: (callback: (event: any) => void) => () => void;
+  usageSummary: () => Promise<any>;
+  usageClear: () => Promise<any>;
   getAppInfo: () => Promise<{ version: string; platform: string; arch: string; isPackaged: boolean }>;
   updaterGetStatus: () => Promise<any>;
   updaterCheck: () => Promise<any>;

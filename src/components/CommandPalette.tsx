@@ -9,6 +9,10 @@ import {
   Plug,
   Sparkles,
   Download,
+  Clock,
+  ListChecks,
+  Telescope,
+  Minimize2,
 } from 'lucide-react';
 import { Conversation, Project } from '../types';
 
@@ -17,7 +21,7 @@ export interface PaletteAction {
   group: 'Actions' | 'Conversations' | 'Projects';
   label: string;
   hint?: string;
-  icon: 'plus' | 'theme' | 'settings' | 'mcp' | 'skills' | 'export' | 'chat' | 'project';
+  icon: 'plus' | 'theme' | 'settings' | 'mcp' | 'skills' | 'export' | 'chat' | 'project' | 'schedule' | 'tasks' | 'research' | 'compact';
   onRun: () => void;
 }
 
@@ -32,8 +36,13 @@ interface CommandPaletteProps {
   onSelectProject: (id: string) => void;
   onToggleTheme: () => void;
   onOpenSettings: (tab?: string) => void;
+  onOpenSkills: () => void;
+  onOpenScheduled: () => void;
+  onToggleCowork: () => void;
+  onToggleResearch: () => void;
+  onCompactActive: () => void;
   onOpenMcp: () => void;
-  onExportActive: () => void;
+  onExportActive: (format?: 'md' | 'pdf') => void;
 }
 
 export const CommandPalette: React.FC<CommandPaletteProps> = ({
@@ -47,6 +56,11 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   onSelectProject,
   onToggleTheme,
   onOpenSettings,
+  onOpenSkills,
+  onOpenScheduled,
+  onToggleCowork,
+  onToggleResearch,
+  onCompactActive,
   onOpenMcp,
   onExportActive,
 }) => {
@@ -64,6 +78,46 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         onRun: () => onNewChat(),
       },
       {
+        id: 'act-research',
+        group: 'Actions',
+        label: 'Toggle Deep Research Mode',
+        hint: '/research',
+        icon: 'research',
+        onRun: () => onToggleResearch(),
+      },
+      {
+        id: 'act-tasks',
+        group: 'Actions',
+        label: 'Toggle Cowork & Task Panel',
+        hint: '/tasks',
+        icon: 'tasks',
+        onRun: () => onToggleCowork(),
+      },
+      {
+        id: 'act-skills',
+        group: 'Actions',
+        label: 'Open Skills Library (synced w/ OpenCode)',
+        hint: '/skills',
+        icon: 'skills',
+        onRun: () => onOpenSkills(),
+      },
+      {
+        id: 'act-scheduled',
+        group: 'Actions',
+        label: 'Open Scheduled Tasks & Automations',
+        hint: '/schedule',
+        icon: 'schedule',
+        onRun: () => onOpenScheduled(),
+      },
+      {
+        id: 'act-mcp',
+        group: 'Actions',
+        label: 'Open MCP Connectors & Marketplace',
+        hint: '/mcp',
+        icon: 'mcp',
+        onRun: () => onOpenMcp(),
+      },
+      {
         id: 'act-theme',
         group: 'Actions',
         label: 'Toggle dark / light theme',
@@ -79,36 +133,46 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         onRun: () => onOpenSettings('general'),
       },
       {
+        id: 'act-usage',
+        group: 'Actions',
+        label: 'View Token Usage & Telemetry',
+        icon: 'settings',
+        onRun: () => onOpenSettings('usage'),
+      },
+      {
         id: 'act-memory',
         group: 'Actions',
-        label: 'Manage Memory',
+        label: 'Manage Long-Term Memory',
         icon: 'settings',
         onRun: () => onOpenSettings('capabilities'),
-      },
-      {
-        id: 'act-skills',
-        group: 'Actions',
-        label: 'Manage Skills',
-        icon: 'skills',
-        onRun: () => onOpenSettings('skills'),
-      },
-      {
-        id: 'act-mcp',
-        group: 'Actions',
-        label: 'Open MCP Connectors & 1MCP Hub',
-        icon: 'mcp',
-        onRun: () => onOpenMcp(),
       },
     ];
 
     if (hasActiveChat) {
-      actions.push({
-        id: 'act-export',
-        group: 'Actions',
-        label: 'Export current chat (Markdown)',
-        icon: 'export',
-        onRun: () => onExportActive(),
-      });
+      actions.push(
+        {
+          id: 'act-compact',
+          group: 'Actions',
+          label: 'Compact current chat context',
+          hint: '/compact',
+          icon: 'compact',
+          onRun: () => onCompactActive(),
+        },
+        {
+          id: 'act-export-md',
+          group: 'Actions',
+          label: 'Export current chat (Markdown)',
+          icon: 'export',
+          onRun: () => onExportActive('md'),
+        },
+        {
+          id: 'act-export-pdf',
+          group: 'Actions',
+          label: 'Export current chat (PDF)',
+          icon: 'export',
+          onRun: () => onExportActive('pdf'),
+        }
+      );
     }
 
     const convItems: PaletteAction[] = conversations.slice(0, 20).map((c) => ({
@@ -148,6 +212,11 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     onSelectProject,
     onToggleTheme,
     onOpenSettings,
+    onOpenSkills,
+    onOpenScheduled,
+    onToggleCowork,
+    onToggleResearch,
+    onCompactActive,
     onOpenMcp,
     onExportActive,
   ]);
@@ -195,6 +264,14 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         return <Plug className="h-4 w-4 text-claude-accent" />;
       case 'skills':
         return <Sparkles className="h-4 w-4 text-claude-accent" />;
+      case 'schedule':
+        return <Clock className="h-4 w-4 text-claude-accent" />;
+      case 'tasks':
+        return <ListChecks className="h-4 w-4 text-claude-accent" />;
+      case 'research':
+        return <Telescope className="h-4 w-4 text-claude-accent" />;
+      case 'compact':
+        return <Minimize2 className="h-4 w-4 text-claude-textMuted" />;
       case 'export':
         return <Download className="h-4 w-4 text-claude-textMuted" />;
       case 'project':

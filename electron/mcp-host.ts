@@ -4,6 +4,9 @@ import * as path from 'path';
 import * as os from 'os';
 import { getClaudeConfigPath } from './platform-env';
 
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const JSZip = require('jszip');
+
 export interface McpToolDef {
   name: string;
   description?: string;
@@ -57,6 +60,20 @@ export interface OneMcpHubState {
   exists: boolean;
   servers: OneMcpHubServer[];
   presets: OneMcpPreset[];
+}
+
+export interface McpRegistryEntry {
+  id: string;
+  name: string;
+  title: string;
+  description: string;
+  version: string;
+  websiteUrl?: string;
+  installType: 'npm' | 'pypi' | 'remote' | 'preset';
+  command?: string;
+  args?: string[];
+  url?: string;
+  envKeys?: Array<{ key: string; label: string; required?: boolean }>;
 }
 
 const BUILTIN_1MCP_PRESETS: OneMcpPreset[] = [
@@ -620,22 +637,33 @@ export class McpHost {
 
   addHubServer(payload: {
     name: string;
-    command: string;
-    args: string[];
+    type?: 'stdio' | 'http' | 'sse';
+    command?: string;
+    args?: string[];
+    url?: string;
     env?: Record<string, string>;
     tags?: string[];
   }): OneMcpHubState {
     const { path: hubPath, json } = this.readOneMcpRaw();
     if (!json.mcpServers) json.mcpServers = {};
-    const resolved = resolveWindowsSpawn(payload.command, payload.args || []);
-    json.mcpServers[payload.name] = {
-      type: 'stdio',
-      disabled: false,
-      command: resolved.cmd,
-      args: resolved.args,
-      ...(payload.env && Object.keys(payload.env).length ? { env: payload.env } : {}),
-      ...(payload.tags && payload.tags.length ? { tags: payload.tags } : {}),
-    };
+    if (payload.url) {
+      json.mcpServers[payload.name] = {
+        type: payload.type === 'sse' ? 'sse' : 'http',
+        disabled: false,
+        url: payload.url,
+        ...(payload.tags && payload.tags.length ? { tags: payload.tags } : {}),
+      };
+    } else {
+      const resolved = resolveWindowsSpawn(payload.command || 'npx', payload.args || []);
+      json.mcpServers[payload.name] = {
+        type: 'stdio',
+        disabled: false,
+        command: resolved.cmd,
+        args: resolved.args,
+        ...(payload.env && Object.keys(payload.env).length ? { env: payload.env } : {}),
+        ...(payload.tags && payload.tags.length ? { tags: payload.tags } : {}),
+      };
+    }
     fs.mkdirSync(path.dirname(hubPath), { recursive: true });
     fs.writeFileSync(hubPath, JSON.stringify(json, null, 2), 'utf-8');
     return this.listHubServers();
@@ -648,5 +676,214 @@ export class McpHost {
       fs.writeFileSync(hubPath, JSON.stringify(json, null, 2), 'utf-8');
     }
     return this.listHubServers();
+  }
+
+  async searchRegistry(query = ''): Promise<McpRegistryEntry[]> {
+    const q = query.trim();
+    const url = `https://registry.modelcontextprotocol.io/v0/servers?limit=24${
+      q ? `&search=${encodeURIComponent(q)}` : ''
+    }`;
+    const results: McpRegistryEntry[] = [];
+    const seenIds = new Set<string>();
+
+    try {
+      const res = await fetch(url, { signal: AbortSignal.timeout(8000) });
+      if (res.ok) {
+        const json: any = await res.json();
+        const items: any[] = Array.isArray(json?.servers) ? json.servers : [];
+        for (const item of items) {
+          const srv = item?.server;
+          if (!srv?.name) continue;
+          const shortSlug = String(srv.name).split('/').pop() || String(srv.name);
+          const id = String(srv.name);
+          if (seenIds.has(id)) continue;
+
+          const pkgNpm = (srv.packages || []).find((p: any) => p.registryType === 'npm' && p.identifier);
+          const pkgPypi = (srv.packages || []).find((p: any) => p.registryType === 'pypi' && p.identifier);
+          const remote = (srv.remotes || []).find((r: any) => r.url);
+
+          const mapEnv = (envs: any[]) =>
+            Array.isArray(envs)
+              ? envs
+                  .filter((e) => e?.name)
+                  .map((e) => ({
+                    key: String(e.name),
+                    label: String(e.description || e.name),
+                    required: Boolean(e.isRequired),
+                  }))
+              : undefined;
+
+          if (pkgNpm) {
+            seenIds.add(id);
+            results.push({
+              id,
+              name: shortSlug,
+              title: String(srv.title || shortSlug),
+              description: String(srv.description || ''),
+              version: String(srv.version || '1.0.0'),
+              websiteUrl: srv.websiteUrl,
+              installType: 'npm',
+              command: 'npx',
+              args: ['-y', String(pkgNpm.identifier)],
+              envKeys: mapEnv(pkgNpm.environmentVariables),
+            });
+          } else if (pkgPypi) {
+            seenIds.add(id);
+            results.push({
+              id,
+              name: shortSlug,
+              title: String(srv.title || shortSlug),
+              description: String(srv.description || ''),
+              version: String(srv.version || '1.0.0'),
+              websiteUrl: srv.websiteUrl,
+              installType: 'pypi',
+              command: 'uvx',
+              args: [String(pkgPypi.identifier)],
+              envKeys: mapEnv(pkgPypi.environmentVariables),
+            });
+          } else if (remote) {
+            seenIds.add(id);
+            results.push({
+              id,
+              name: shortSlug,
+              title: String(srv.title || shortSlug),
+              description: String(srv.description || ''),
+              version: String(srv.version || '1.0.0'),
+              websiteUrl: srv.websiteUrl,
+              installType: 'remote',
+              url: String(remote.url),
+            });
+          }
+        }
+      }
+    } catch {
+      // Fall back cleanly to built-in curated presets below
+    }
+
+    // Append matching built-in curated presets if not already represented
+    const lowerQ = q.toLowerCase();
+    for (const preset of BUILTIN_1MCP_PRESETS) {
+      if (
+        lowerQ &&
+        !preset.name.toLowerCase().includes(lowerQ) &&
+        !preset.description.toLowerCase().includes(lowerQ) &&
+        !preset.tags.some((t) => t.toLowerCase().includes(lowerQ))
+      ) {
+        continue;
+      }
+      if (!results.some((r) => r.name.toLowerCase() === preset.name.toLowerCase())) {
+        results.push({
+          id: `preset:${preset.id}`,
+          name: preset.name,
+          title: preset.name,
+          description: preset.description,
+          version: 'preset',
+          installType: 'preset',
+          command: preset.command,
+          args: preset.args,
+          envKeys: preset.envKeys,
+        });
+      }
+    }
+
+    return results;
+  }
+
+  async installMcpbBundle(
+    bundlePath: string,
+    customExtensionsDir?: string
+  ): Promise<{ installedName: string; hubState: OneMcpHubState }> {
+    if (!fs.existsSync(bundlePath)) {
+      throw new Error(`Bundle not found: ${bundlePath}`);
+    }
+
+    const extRoot = customExtensionsDir || path.join(os.homedir(), '.opengravity', 'extensions');
+    fs.mkdirSync(extRoot, { recursive: true });
+
+    let manifest: any = null;
+    let extractedDir = '';
+    const lower = bundlePath.toLowerCase();
+
+    if (lower.endsWith('.json')) {
+      manifest = JSON.parse(fs.readFileSync(bundlePath, 'utf-8').replace(/^\uFEFF/, ''));
+      extractedDir = path.dirname(bundlePath);
+    } else {
+      const data = fs.readFileSync(bundlePath);
+      const zip = await JSZip.loadAsync(data);
+      const manifestEntry =
+        zip.file('manifest.json') ||
+        zip.file(/manifest\.json$/i)?.[0];
+      if (!manifestEntry) {
+        throw new Error('Invalid .mcpb/.dxt archive: missing manifest.json');
+      }
+      const manifestRaw = await manifestEntry.async('string');
+      manifest = JSON.parse(manifestRaw.replace(/^\uFEFF/, ''));
+
+      const rawName = String(manifest.name || path.basename(bundlePath, path.extname(bundlePath)));
+      const slug = rawName
+        .toLowerCase()
+        .replace(/[^a-z0-9-_]+/g, '-')
+        .replace(/^-+|-+$/g, '') || `ext-${Date.now()}`;
+      extractedDir = path.resolve(extRoot, slug);
+      fs.mkdirSync(extractedDir, { recursive: true });
+
+      const entries = Object.values<any>(zip.files);
+      for (const entry of entries) {
+        if (entry.dir) continue;
+        const rel = String(entry.name || '').replace(/^\/+/, '');
+        const dest = path.resolve(extractedDir, rel);
+        if (!dest.startsWith(extractedDir)) {
+          throw new Error(`Unsafe zip path blocked: ${rel}`);
+        }
+        fs.mkdirSync(path.dirname(dest), { recursive: true });
+        const contentBuf = await entry.async('nodebuffer');
+        fs.writeFileSync(dest, contentBuf);
+      }
+    }
+
+    const srvDef = manifest?.server || manifest;
+    const mcpCfg = srvDef?.mcp_config || {};
+    const slugName = String(manifest?.name || path.basename(bundlePath, path.extname(bundlePath)))
+      .toLowerCase()
+      .replace(/[^a-z0-9-_]+/g, '-');
+
+    const expandVars = (s: string) =>
+      String(s).replace(/\$\{__dirname\}/g, extractedDir);
+
+    let command = mcpCfg.command ? expandVars(mcpCfg.command) : '';
+    let args: string[] = Array.isArray(mcpCfg.args) ? mcpCfg.args.map(expandVars) : [];
+
+    if (!command && srvDef?.entry_point) {
+      const entryAbs = path.resolve(extractedDir, String(srvDef.entry_point));
+      if (srvDef.type === 'python') {
+        command = process.platform === 'win32' ? 'python' : 'python3';
+        args = [entryAbs];
+      } else {
+        command = 'node';
+        args = [entryAbs];
+      }
+    }
+
+    if (!command && !mcpCfg.url) {
+      throw new Error('Could not determine command or URL from manifest.json');
+    }
+
+    const envObj: Record<string, string> = {};
+    if (mcpCfg.env && typeof mcpCfg.env === 'object') {
+      for (const [k, v] of Object.entries(mcpCfg.env)) {
+        envObj[k] = expandVars(String(v));
+      }
+    }
+
+    const hubState = this.addHubServer({
+      name: slugName,
+      url: mcpCfg.url,
+      command: command || undefined,
+      args,
+      env: Object.keys(envObj).length ? envObj : undefined,
+      tags: ['mcpb', 'extension'],
+    });
+
+    return { installedName: slugName, hubState };
   }
 }

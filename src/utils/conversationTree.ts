@@ -1,3 +1,4 @@
+import { marked } from 'marked';
 import { ChatMessage, Conversation } from '../types';
 
 /**
@@ -133,4 +134,31 @@ export function exportConversationJson(conv: Conversation, thread: ChatMessage[]
     null,
     2
   );
+}
+
+export function exportConversationPdfHtml(conv: Conversation, thread: ChatMessage[]): string {
+  const esc = (s: string) =>
+    s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const titleHtml = esc(conv.title || 'OpenGravity Conversation');
+  const metaHtml = `Model: ${esc(conv.model)} &bull; Exported: ${esc(new Date().toLocaleString())}`;
+
+  const msgBlocks = thread
+    .map((m) => {
+      const roleClass = m.role === 'user' ? 'role user' : 'role';
+      const roleLabel = m.role === 'user' ? 'User' : 'Assistant';
+      const bodyHtml =
+        m.role === 'user'
+          ? `<div class="bubble">${esc(m.content || '').replace(/\n/g, '<br/>')}</div>`
+          : `<div>${marked.parse(m.content || '')}</div>`;
+      const sourcesHtml =
+        m.citations && m.citations.length > 0
+          ? `<div style="margin-top:8px;font-size:11px;color:#4b5563;"><strong>Sources:</strong> ${m.citations
+              .map((c) => `[${c.index}] ${esc(c.title)} (${esc(c.domain)})`)
+              .join(' &middot; ')}</div>`
+          : '';
+      return `<div class="msg"><div class="${roleClass}">${roleLabel}</div>${bodyHtml}${sourcesHtml}</div>`;
+    })
+    .join('\n');
+
+  return `<h1>${titleHtml}</h1><div class="meta">${metaHtml}</div>${msgBlocks}`;
 }

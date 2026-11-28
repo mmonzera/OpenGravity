@@ -7,14 +7,23 @@ export interface SkillMetadata {
   description: string;
   path: string;
   enabled: boolean;
+  source?: 'opengravity' | 'opencode' | 'synced';
   files?: string[];
   content?: string;
 }
 
-const STARTER_SKILLS: Array<{ name: string; content: string }> = [
+export interface StarterSkillTemplate {
+  name: string;
+  description: string;
+  instructions: string;
+}
+
+const STARTER_SKILLS: StarterSkillTemplate[] = [
   {
     name: 'code-review',
-    content: `---
+    description:
+      'Systematic code review for bugs, edge cases, security risks, and maintainability before merging changes.',
+    instructions: `---
 name: code-review
 description: Systematic code review for bugs, edge cases, security risks, and maintainability before merging changes.
 ---
@@ -30,7 +39,9 @@ description: Systematic code review for bugs, edge cases, security risks, and ma
   },
   {
     name: 'ui-artifact-design',
-    content: `---
+    description:
+      'Design and build polished interactive React or HTML UI artifacts with clean typography, spacing, and responsiveness.',
+    instructions: `---
 name: ui-artifact-design
 description: Design and build polished interactive React or HTML UI artifacts with clean typography, spacing, and responsiveness.
 ---
@@ -43,13 +54,91 @@ description: Design and build polished interactive React or HTML UI artifacts wi
 4. Ensure interactive controls have clear hover/focus states, realistic sample data, and zero placeholder stubs.
 `,
   },
+  {
+    name: 'deep-research-brief',
+    description:
+      'Conduct multi-angle web and document research, cross-check sources, and produce an executive brief with [n] citations.',
+    instructions: `---
+name: deep-research-brief
+description: Conduct multi-angle web and document research, cross-check sources, and produce an executive brief with [n] citations.
+---
+
+# Deep Research Brief
+
+1. Decompose the question into 3-5 sub-questions and create a task checklist if tools are available.
+2. Search multiple angles using \`web_search\` and inspect primary sources with \`web_fetch\`.
+3. Cross-check claims, note publication dates for time-sensitive metrics, and highlight conflicting evidence.
+4. Structure output as: Executive Summary -> Key Findings -> Evidence & Comparison Table -> Risks/Unknowns -> Numbered Sources.
+5. Attach inline \`[n]\` citations to every factual claim.
+`,
+  },
+  {
+    name: 'bug-root-cause',
+    description:
+      'Investigate bugs methodically from reproduction and stack trace to verified minimal fix.',
+    instructions: `---
+name: bug-root-cause
+description: Investigate bugs methodically from reproduction and stack trace to verified minimal fix.
+---
+
+# Root-Cause Debugging
+
+1. Reproduce the failure or trace the exact failing code path before proposing edits.
+2. Inspect caller/callee invariants, state transitions, and recent changes in the affected module.
+3. Identify the root cause vs surface symptom.
+4. Propose or apply the smallest surgical fix, then verify with build/tests and check regressions.
+`,
+  },
+  {
+    name: 'git-commit-pr',
+    description:
+      'Inspect git status and diff to draft clean conventional commit messages and PR summaries.',
+    instructions: `---
+name: git-commit-pr
+description: Inspect git status and diff to draft clean conventional commit messages and PR summaries.
+---
+
+# Git Commit & PR Assistant
+
+1. Inspect \`git status\` and \`git diff\` carefully.
+2. Group changes logically and verify no secrets, temporary files, or debug artifacts are staged.
+3. Draft a concise Conventional Commit title (\`feat:\`, \`fix:\`, \`refactor:\`, \`docs:\`) plus bulleted Summary and Test Plan.
+`,
+  },
+  {
+    name: 'data-sheet-analyst',
+    description:
+      'Analyze CSV, Excel (XLSX), or SQLite tables to summarize trends, anomalies, and actionable metrics.',
+    instructions: `---
+name: data-sheet-analyst
+description: Analyze CSV, Excel (XLSX), or SQLite tables to summarize trends, anomalies, and actionable metrics.
+---
+
+# Data & Spreadsheet Analyst
+
+1. Inspect schema, column types, missing values, and sample rows first.
+2. Compute core aggregates (counts, sums, averages, min/max, outliers) and highlight anomalies.
+3. Present key insights upfront with a concise Markdown table, and optionally build an interactive dashboard artifact.
+`,
+  },
 ];
 
 export class SkillRegistry {
   private skillsDir: string;
+  private opencodeSkillsDir: string | null;
 
-  constructor(customSkillsDir?: string) {
+  constructor(customSkillsDir?: string, customOpencodeSkillsDir?: string | null) {
     this.skillsDir = customSkillsDir || path.join(os.homedir(), '.opengravity', 'skills');
+    if (customOpencodeSkillsDir === null) {
+      this.opencodeSkillsDir = null;
+    } else if (customOpencodeSkillsDir) {
+      this.opencodeSkillsDir = customOpencodeSkillsDir;
+    } else if (customSkillsDir) {
+      // Isolated test dir provided without explicit OpenCode mirror dir
+      this.opencodeSkillsDir = null;
+    } else {
+      this.opencodeSkillsDir = path.join(os.homedir(), '.config', 'opencode', 'skills');
+    }
     this.ensureSeeded();
   }
 
@@ -57,13 +146,21 @@ export class SkillRegistry {
     return this.skillsDir;
   }
 
+  getOpencodeSkillsDir(): string | null {
+    return this.opencodeSkillsDir;
+  }
+
+  getStarterTemplates(): StarterSkillTemplate[] {
+    return STARTER_SKILLS;
+  }
+
   private ensureSeeded() {
     if (!fs.existsSync(this.skillsDir)) {
       fs.mkdirSync(this.skillsDir, { recursive: true });
-      for (const s of STARTER_SKILLS) {
+      for (const s of STARTER_SKILLS.slice(0, 2)) {
         const dir = path.join(this.skillsDir, s.name);
         fs.mkdirSync(dir, { recursive: true });
-        fs.writeFileSync(path.join(dir, 'SKILL.md'), s.content, 'utf-8');
+        fs.writeFileSync(path.join(dir, 'SKILL.md'), s.instructions, 'utf-8');
       }
     }
   }
@@ -84,7 +181,6 @@ export class SkillRegistry {
     }
 
     const fm = match[1];
-    const body = match[2];
     let name = fallbackName;
     let description = '';
 
@@ -107,54 +203,109 @@ export class SkillRegistry {
     };
   }
 
-  listSkills(disabledSkills: string[] = []): SkillMetadata[] {
-    if (!fs.existsSync(this.skillsDir)) return [];
-    const disabledSet = new Set(disabledSkills);
-    const entries = fs.readdirSync(this.skillsDir, { withFileTypes: true });
-    const skills: SkillMetadata[] = [];
-
+  private scanDir(dirPath: string): Map<string, { slug: string; parsed: { name: string; description: string; body: string }; skillFile: string; files: string[] }> {
+    const found = new Map<string, { slug: string; parsed: { name: string; description: string; body: string }; skillFile: string; files: string[] }>();
+    if (!dirPath || !fs.existsSync(dirPath)) return found;
+    const entries = fs.readdirSync(dirPath, { withFileTypes: true });
     for (const entry of entries) {
       if (!entry.isDirectory()) continue;
-      const skillDir = path.join(this.skillsDir, entry.name);
+      const skillDir = path.join(dirPath, entry.name);
       const skillFile = path.join(skillDir, 'SKILL.md');
       if (!fs.existsSync(skillFile)) continue;
-
       try {
         const raw = fs.readFileSync(skillFile, 'utf-8');
         const parsed = this.parseFrontmatter(raw, entry.name);
-        const files = fs
-          .readdirSync(skillDir, { withFileTypes: true })
-          .map((f) => f.name);
-        skills.push({
-          name: parsed.name,
-          description: parsed.description.slice(0, 220),
-          path: skillFile,
-          enabled: !disabledSet.has(parsed.name),
-          files,
-        });
+        const files = fs.readdirSync(skillDir, { withFileTypes: true }).map((f) => f.name);
+        found.set(parsed.name.toLowerCase(), { slug: entry.name, parsed, skillFile, files });
       } catch (err) {
         console.error(`Failed reading skill ${entry.name}:`, err);
       }
     }
+    return found;
+  }
 
-    return skills.sort((a, b) => a.name.localeCompare(b.name));
+  /**
+   * Sync enabled skills into OpenCode CLI's ~/.config/opencode/skills directory
+   * and remove disabled mirrors from it without deleting OpenGravity's copy.
+   */
+  syncWithOpencodeCli(disabledSkills: string[] = []): void {
+    if (!this.opencodeSkillsDir) return;
+    try {
+      const disabledSet = new Set(disabledSkills.map((s) => s.toLowerCase()));
+      const ogSkills = this.scanDir(this.skillsDir);
+      fs.mkdirSync(this.opencodeSkillsDir, { recursive: true });
+
+      for (const [key, item] of ogSkills.entries()) {
+        const mirrorDir = path.join(this.opencodeSkillsDir, item.slug);
+        if (disabledSet.has(key) || disabledSet.has(item.parsed.name.toLowerCase())) {
+          if (fs.existsSync(mirrorDir)) {
+            fs.rmSync(mirrorDir, { recursive: true, force: true });
+          }
+          continue;
+        }
+        fs.mkdirSync(mirrorDir, { recursive: true });
+        const mirrorFile = path.join(mirrorDir, 'SKILL.md');
+        const existingMirror = fs.existsSync(mirrorFile) ? fs.readFileSync(mirrorFile, 'utf-8') : null;
+        if (existingMirror !== item.parsed.body) {
+          fs.writeFileSync(mirrorFile, item.parsed.body, 'utf-8');
+        }
+      }
+    } catch (err) {
+      console.warn('Skill sync to OpenCode CLI dir failed:', err);
+    }
+  }
+
+  listSkills(disabledSkills: string[] = []): SkillMetadata[] {
+    const disabledSet = new Set(disabledSkills.map((s) => s.toLowerCase()));
+    const ogSkills = this.scanDir(this.skillsDir);
+    const ocSkills = this.opencodeSkillsDir ? this.scanDir(this.opencodeSkillsDir) : new Map();
+
+    const merged = new Map<string, SkillMetadata>();
+
+    for (const [key, item] of ogSkills.entries()) {
+      const isEnabled = !disabledSet.has(key) && !disabledSet.has(item.parsed.name.toLowerCase());
+      merged.set(key, {
+        name: item.parsed.name,
+        description: item.parsed.description.slice(0, 220),
+        path: item.skillFile,
+        enabled: isEnabled,
+        source: this.opencodeSkillsDir && ocSkills.has(key) ? 'synced' : 'opengravity',
+        files: item.files,
+        content: item.parsed.body,
+      });
+    }
+
+    // Also expose any standalone skills placed directly in ~/.config/opencode/skills
+    for (const [key, item] of ocSkills.entries()) {
+      if (merged.has(key)) continue;
+      const isEnabled = !disabledSet.has(key) && !disabledSet.has(item.parsed.name.toLowerCase());
+      merged.set(key, {
+        name: item.parsed.name,
+        description: item.parsed.description.slice(0, 220),
+        path: item.skillFile,
+        enabled: isEnabled,
+        source: 'opencode',
+        files: item.files,
+        content: item.parsed.body,
+      });
+    }
+
+    return Array.from(merged.values()).sort((a, b) => a.name.localeCompare(b.name));
   }
 
   loadSkill(
     name: string,
     disabledSkills: string[] = []
   ): { found: boolean; enabled: boolean; name: string; content: string; files: string[] } {
-    const target = name.trim();
+    const target = name.trim().toLowerCase();
     const all = this.listSkills(disabledSkills);
-    const found = all.find(
-      (s) => s.name.toLowerCase() === target.toLowerCase()
-    );
+    const found = all.find((s) => s.name.toLowerCase() === target);
     if (!found) {
       return {
         found: false,
         enabled: false,
-        name: target,
-        content: `Skill "${target}" not found.`,
+        name: name.trim(),
+        content: `Skill "${name.trim()}" not found.`,
         files: [],
       };
     }
@@ -177,7 +328,7 @@ export class SkillRegistry {
     };
   }
 
-  saveSkill(payload: { name: string; description: string; instructions: string }): SkillMetadata {
+  saveSkill(payload: { name: string; description: string; instructions: string }, disabledSkills: string[] = []): SkillMetadata {
     const slug = payload.name
       .toLowerCase()
       .trim()
@@ -199,12 +350,16 @@ export class SkillRegistry {
     const skillPath = path.join(dir, 'SKILL.md');
     fs.writeFileSync(skillPath, fullContent, 'utf-8');
 
+    this.syncWithOpencodeCli(disabledSkills);
+
     return {
       name: slug,
       description: desc,
       path: skillPath,
       enabled: true,
+      source: this.opencodeSkillsDir ? 'synced' : 'opengravity',
       files: ['SKILL.md'],
+      content: fullContent,
     };
   }
 
@@ -213,10 +368,17 @@ export class SkillRegistry {
     const match = all.find((s) => s.name.toLowerCase() === name.trim().toLowerCase());
     if (!match) return false;
     const dir = path.dirname(match.path);
-    if (!path.resolve(dir).startsWith(path.resolve(this.skillsDir))) {
-      throw new Error('Refusing to delete outside skills directory.');
+    const slug = path.basename(dir);
+
+    if (path.resolve(dir).startsWith(path.resolve(this.skillsDir))) {
+      fs.rmSync(dir, { recursive: true, force: true });
     }
-    fs.rmSync(dir, { recursive: true, force: true });
+    if (this.opencodeSkillsDir) {
+      const ocDir = path.resolve(this.opencodeSkillsDir, slug);
+      if (ocDir.startsWith(path.resolve(this.opencodeSkillsDir)) && fs.existsSync(ocDir)) {
+        fs.rmSync(ocDir, { recursive: true, force: true });
+      }
+    }
     return true;
   }
 }

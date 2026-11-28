@@ -11,6 +11,8 @@ import { WebTools } from './web-tools';
 import { PromptComposer } from './prompt-composer';
 import { fixPlatformPath } from './platform-env';
 import { UpdaterService } from './updater';
+import { SchedulerService } from './scheduler-service';
+import { listWorkspaceFiles, parseFileFromBuffer, parseFileFromPath } from './doc-parser';
 
 let mainWindow: BrowserWindow | null = null;
 let spotlightWindow: BrowserWindow | null = null;
@@ -24,6 +26,7 @@ let webTools: WebTools;
 let promptComposer: PromptComposer;
 let bridge: OpenCodeBridge;
 let updater: UpdaterService;
+let scheduler: SchedulerService;
 
 const isDev = process.env.NODE_ENV === 'development';
 const isSmokeTest = process.argv.includes('--smoke-test');
@@ -241,36 +244,105 @@ function registerIpcHandlers() {
       properties: ['openFile', 'multiSelections'],
     });
     if (res.canceled) return [];
-    return res.filePaths.map((fp) => {
-      const ext = path.extname(fp).toLowerCase();
-      const isImg = ['.png', '.jpg', '.jpeg', '.webp', '.gif'].includes(ext);
-      const stat = fs.statSync(fp);
-      if (isImg) {
-        const b64 = fs.readFileSync(fp).toString('base64');
-        const mime = ext === '.jpg' ? 'image/jpeg' : `image/${ext.slice(1)}`;
-        return {
-          id: `att-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-          name: path.basename(fp),
-          path: fp,
-          size: stat.size,
-          mimeType: mime,
-          dataUrl: `data:${mime};base64,${b64}`,
-        };
-      }
-      let textContent = '';
-      try {
-        textContent = fs.readFileSync(fp, 'utf-8').slice(0, 100000);
-      } catch {}
-      return {
-        id: `att-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-        name: path.basename(fp),
-        path: fp,
-        size: stat.size,
-        mimeType: 'text/plain',
-        textContent,
-      };
-    });
+    const parsed: any[] = [];
+    for (const fp of res.filePaths) {
+      const att = await parseFileFromPath(fp);
+      if (att) parsed.push(att);
+    }
+    return parsed;
   });
+
+  ipcMain.handle(
+    'fs:parse-dropped-files',
+    async (
+      _,
+      files: Array<{ name: string; path?: string; mimeType?: string; base64?: string }>
+    ) => {
+      const results: any[] = [];
+      for (const f of files || []) {
+        if (f.path && fs.existsSync(f.path)) {
+          const att = await parseFileFromPath(f.path);
+          if (att) results.push(att);
+        } else if (f.base64) {
+          const buf = Buffer.from(f.base64, 'base64');
+          results.push(await parseFileFromBuffer(f.name || 'file', buf, f.mimeType));
+        }
+      }
+      return results;
+    }
+  );
+
+  ipcMain.handle('fs:list-workspace-files', (_, workspacePath?: string) =>
+    listWorkspaceFiles(workspacePath || process.cwd())
+  );
+
+  ipcMain.handle('fs:read-file-attachment', async (_, filePath: string) => {
+    const cleanPath = String(filePath || '');
+    if (!cleanPath || !fs.existsSync(cleanPath)) return null;
+    return parseFileFromPath(cleanPath);
+  });
+
+  ipcMain.handle('chat:compact', (_, { transcript, model }) =>
+    bridge.compactConversation(transcript, model)
+  );
+
+  ipcMain.handle(
+    'chat:export-pdf',
+    async (_, { title, htmlBody, defaultName }: { title: string; htmlBody: string; defaultName: string }) => {
+      const res = await dialog.showSaveDialog({
+        defaultPath: defaultName || 'opengravity-chat.pdf',
+        filters: [{ name: 'PDF Document', extensions: ['pdf'] }],
+      });
+      if (res.canceled || !res.filePath) return null;
+
+      const win = new BrowserWindow({
+        show: false,
+        webPreferences: {
+          sandbox: true,
+        },
+      });
+
+      try {
+        const docHtml = `<!doctype html>
+<html>
+<head>
+<meta charset="utf-8" />
+<title>${String(title || 'OpenGravity Conversation').replace(/</g, '&lt;')}</title>
+<style>
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, sans-serif; color: #18181b; padding: 28px 34px; line-height: 1.6; font-size: 13px; }
+  h1 { font-size: 22px; margin-bottom: 4px; color: #111827; }
+  .meta { color: #6b7280; font-size: 11px; margin-bottom: 18px; padding-bottom: 12px; border-bottom: 1px solid #e5e7eb; }
+  .msg { margin-bottom: 18px; page-break-inside: avoid; }
+  .role { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: #b45309; margin-bottom: 4px; }
+  .role.user { color: #374151; }
+  .bubble { background: #f9fafb; border: 1px solid #e5e7eb; border-radius: 10px; padding: 12px 14px; }
+  pre { background: #18181b; color: #f4f4f5; padding: 10px 12px; border-radius: 8px; overflow-x: auto; font-size: 11px; white-space: pre-wrap; word-break: break-word; }
+  code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11.5px; }
+  table { border-collapse: collapse; width: 100%; margin: 10px 0; font-size: 11.5px; }
+  th, td { border: 1px solid #d1d5db; padding: 6px 8px; text-align: left; }
+  th { background: #f3f4f6; }
+  blockquote { border-left: 3px solid #d97757; margin: 8px 0; padding-left: 10px; color: #4b5563; }
+</style>
+</head>
+<body>${htmlBody}</body>
+</html>`;
+        await win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(docHtml)}`);
+        const pdfBuf = await win.webContents.printToPDF({
+          printBackground: true,
+          pageSize: 'A4',
+          margins: { top: 0.5, bottom: 0.5, left: 0.5, right: 0.5 },
+        });
+        fs.writeFileSync(res.filePath, pdfBuf);
+        return res.filePath;
+      } finally {
+        win.destroy();
+      }
+    }
+  );
+
+  ipcMain.handle('cowork:run-subagent', (_, { role, task, workspacePath, model }) =>
+    bridge.runSubagentTask(role, task, workspacePath, model)
+  );
 
   ipcMain.handle('fs:save-artifact', async (_, { defaultName, content }) => {
     const res = await dialog.showSaveDialog({ defaultPath: defaultName });
@@ -296,6 +368,22 @@ function registerIpcHandlers() {
   ipcMain.handle('mcp:toggle-hub-server', (_, { name, disabled }) =>
     mcpHost.toggleHubServer(name, disabled)
   );
+  ipcMain.handle('mcp:search-registry', (_, query: string) => mcpHost.searchRegistry(query));
+  ipcMain.handle('mcp:install-bundle', async (_, providedPath?: string) => {
+    let targetPath = providedPath;
+    if (!targetPath) {
+      const res = await dialog.showOpenDialog({
+        title: 'Install .mcpb / .dxt MCP Extension Bundle',
+        properties: ['openFile'],
+        filters: [{ name: 'MCP Extensions', extensions: ['mcpb', 'dxt', 'zip', 'json'] }],
+      });
+      if (res.canceled || !res.filePaths[0]) {
+        return { canceled: true, hubState: mcpHost.listHubServers() };
+      }
+      targetPath = res.filePaths[0];
+    }
+    return mcpHost.installMcpbBundle(targetPath);
+  });
 
   // Memory Service
   ipcMain.handle('memory:list', (_, projectId?: string) => memoryService.list(projectId));
@@ -307,21 +395,24 @@ function registerIpcHandlers() {
     bridge.extractMemories(transcript, model)
   );
 
-  // Skills Registry
+  // Skills Registry (synced with ~/.config/opencode/skills)
   ipcMain.handle('skills:list', () =>
     skillRegistry.listSkills(storage.getSettings()?.disabledSkills || [])
   );
+  ipcMain.handle('skills:templates', () => skillRegistry.getStarterTemplates());
   ipcMain.handle('skills:toggle', (_, { name, enabled }) => {
     const current: string[] = storage.getSettings()?.disabledSkills || [];
     const next = enabled
       ? current.filter((n) => n !== name)
       : Array.from(new Set([...current, name]));
     storage.updateSettings({ disabledSkills: next });
+    skillRegistry.syncWithOpencodeCli(next);
     return skillRegistry.listSkills(next);
   });
   ipcMain.handle('skills:save', (_, payload) => {
-    skillRegistry.saveSkill(payload);
-    return skillRegistry.listSkills(storage.getSettings()?.disabledSkills || []);
+    const disabled = storage.getSettings()?.disabledSkills || [];
+    skillRegistry.saveSkill(payload, disabled);
+    return skillRegistry.listSkills(disabled);
   });
   ipcMain.handle('skills:delete', (_, name: string) => {
     skillRegistry.deleteSkill(name);
@@ -333,6 +424,17 @@ function registerIpcHandlers() {
   ipcMain.handle('skills:generate', (_, { description, model }) =>
     bridge.generateSkillFromDescription(description, model)
   );
+
+  // Scheduled Tasks
+  ipcMain.handle('scheduler:list', () => scheduler.listTasks());
+  ipcMain.handle('scheduler:save', (_, payload) => scheduler.saveTask(payload));
+  ipcMain.handle('scheduler:delete', (_, id: string) => scheduler.deleteTask(id));
+  ipcMain.handle('scheduler:toggle', (_, { id, enabled }) => scheduler.toggleTask(id, enabled));
+  ipcMain.handle('scheduler:run-now', (_, id: string) => scheduler.runTaskNow(id));
+
+  // Usage & Token Telemetry
+  ipcMain.handle('usage:summary', () => storage.getUsageSummary());
+  ipcMain.handle('usage:clear', () => storage.clearUsageLogs());
 
   // Styles CRUD
   ipcMain.handle('styles:list', () => storage.listStyles());
@@ -375,6 +477,7 @@ app.whenReady().then(async () => {
   mcpHost.loadConfigs();
   memoryService = new MemoryService(storage.getDatabase());
   skillRegistry = new SkillRegistry();
+  skillRegistry.syncWithOpencodeCli(storage.getSettings()?.disabledSkills || []);
   webTools = new WebTools();
   promptComposer = new PromptComposer();
   bridge = new OpenCodeBridge(
@@ -387,6 +490,7 @@ app.whenReady().then(async () => {
     promptComposer
   );
   updater = new UpdaterService(() => [mainWindow, spotlightWindow]);
+  scheduler = new SchedulerService(storage, bridge, () => [mainWindow, spotlightWindow]);
 
   setupMacMenu();
   registerIpcHandlers();
@@ -397,6 +501,8 @@ app.whenReady().then(async () => {
     const servers = mcpHost.listServers();
     const styles = storage.listStyles();
     const skills = skillRegistry.listSkills(storage.getSettings()?.disabledSkills || []);
+    const scheduledTasks = scheduler.listTasks();
+    const usageSummary = storage.getUsageSummary();
     console.log(
       JSON.stringify(
         {
@@ -407,6 +513,8 @@ app.whenReady().then(async () => {
           mcpServers: servers.map((s) => ({ name: s.name, source: s.source })),
           stylesCount: styles.length,
           skillsCount: skills.length,
+          scheduledTasksCount: scheduledTasks.length,
+          usageTotalTurns: usageSummary.totalTurns,
           migrationInfo: storage.getMigrationInfo(),
         },
         null,
@@ -420,6 +528,7 @@ app.whenReady().then(async () => {
 
   createMainWindow();
   createSpotlightWindow();
+  scheduler.start();
 
   const settings = storage.getSettings();
   registerGlobalShortcut(settings.spotlightShortcut || 'Alt+Space');
@@ -442,6 +551,7 @@ app.whenReady().then(async () => {
 
 app.on('will-quit', () => {
   globalShortcut.unregisterAll();
+  scheduler?.stop();
   mcpHost?.disconnectAll();
   storage?.close();
 });
