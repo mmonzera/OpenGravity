@@ -73,6 +73,12 @@ export interface OpenGravityAPI {
   stylesSave: (payload: { id?: string; name: string; instructions: string }) => Promise<any[]>;
   stylesDelete: (id: string) => Promise<any[]>;
   stylesGenerateFromSample: (payload: { sample: string; model?: string }) => Promise<string>;
+  getAppInfo: () => Promise<{ version: string; platform: string; arch: string; isPackaged: boolean }>;
+  updaterGetStatus: () => Promise<any>;
+  updaterCheck: () => Promise<any>;
+  updaterDownload: () => Promise<any>;
+  updaterInstall: () => Promise<boolean>;
+  onUpdaterStatus: (callback: (state: any) => void) => () => void;
 }
 
 declare global {

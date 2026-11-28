@@ -2,6 +2,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
 import { Database } from 'node-sqlite3-wasm';
+import { getDefaultOpenCodeBinary } from './platform-env';
 
 export interface StoredState {
   conversations: any[];
@@ -17,21 +18,7 @@ export interface StyleRecord {
   createdAt: number;
 }
 
-const DEFAULT_OPENCODE_BIN = (() => {
-  const npmBin = path.join(
-    os.homedir(),
-    'AppData',
-    'Roaming',
-    'npm',
-    'node_modules',
-    '@opencode',
-    'cli',
-    'bin',
-    'opencode.exe'
-  );
-  if (fs.existsSync(npmBin)) return npmBin;
-  return 'opencode';
-})();
+const DEFAULT_OPENCODE_BIN = getDefaultOpenCodeBinary();
 
 export const BUILTIN_STYLES: StyleRecord[] = [
   {
@@ -99,6 +86,7 @@ export const DEFAULT_SETTINGS = {
   defaultThinking: 'med',
   spotlightShortcut: 'Alt+Space',
   autoApproveSafeTools: true,
+  autoCheckUpdates: true,
   memoryEnabled: true,
   autoExtractMemory: true,
   disabledSkills: [] as string[],

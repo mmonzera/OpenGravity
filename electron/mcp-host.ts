@@ -2,6 +2,7 @@ import { spawn, ChildProcess } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
+import { getClaudeConfigPath } from './platform-env';
 
 export interface McpToolDef {
   name: string;
@@ -80,7 +81,7 @@ const BUILTIN_1MCP_PRESETS: OneMcpPreset[] = [
     name: 'filesystem',
     description: 'Read/write/search files in allowed local workspace folders.',
     command: 'npx',
-    args: ['-y', '@modelcontextprotocol/server-filesystem', 'D:\\Mark Zuckenberg'],
+    args: ['-y', '@modelcontextprotocol/server-filesystem', os.homedir()],
     tags: ['core', 'files'],
   },
   {
@@ -120,7 +121,7 @@ const BUILTIN_1MCP_PRESETS: OneMcpPreset[] = [
     name: 'sqlite',
     description: 'Query and inspect local SQLite databases.',
     command: 'uvx',
-    args: ['mcp-server-sqlite', '--db-path', 'C:\\Users\\Katsumi\\.config\\1mcp\\data.db'],
+    args: ['mcp-server-sqlite', '--db-path', path.join(os.homedir(), '.config', '1mcp', 'data.db')],
     tags: ['database', 'sql'],
   },
   {
@@ -348,8 +349,7 @@ export class McpHost {
   }
 
   private getClaudeDesktopConfigPath(): string {
-    const appData = process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming');
-    return path.join(appData, 'Claude', 'claude_desktop_config.json');
+    return getClaudeConfigPath();
   }
 
   private extractOpenCodeServers(ocJson: any): Record<string, any> {

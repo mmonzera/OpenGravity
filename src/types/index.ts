@@ -220,6 +220,31 @@ export interface OneMcpHubState {
   presets: OneMcpPreset[];
 }
 
+export interface AppInfo {
+  version: string;
+  platform: 'win32' | 'darwin' | 'linux' | string;
+  arch: string;
+  isPackaged: boolean;
+}
+
+export interface UpdateState {
+  status: 'idle' | 'checking' | 'available' | 'not-available' | 'downloading' | 'downloaded' | 'error';
+  mode: 'auto-updater' | 'direct-installer' | 'git-source';
+  currentVersion: string;
+  latestVersion?: string;
+  releaseNotes?: string;
+  releaseUrl?: string;
+  assetName?: string;
+  downloadUrl?: string;
+  downloadedFilePath?: string;
+  percent?: number;
+  transferredBytes?: number;
+  totalBytes?: number;
+  bytesPerSecond?: number;
+  checkedAt?: number;
+  error?: string;
+}
+
 export interface AppSettings {
   theme: ThemeMode;
   userName: string;
@@ -232,6 +257,7 @@ export interface AppSettings {
   defaultThinking: ThinkingLevel;
   spotlightShortcut: string;
   autoApproveSafeTools: boolean;
+  autoCheckUpdates: boolean;
   memoryEnabled: boolean;
   autoExtractMemory: boolean;
   disabledSkills: string[];

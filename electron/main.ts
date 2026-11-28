@@ -1,4 +1,4 @@
-import { app, BrowserWindow, globalShortcut, ipcMain, dialog, screen } from 'electron';
+import { app, BrowserWindow, globalShortcut, ipcMain, dialog, screen, Menu } from 'electron';
 import * as path from 'path';
 import * as fs from 'fs';
 import { StorageManager } from './storage';
@@ -9,6 +9,8 @@ import { MemoryService } from './memory-service';
 import { SkillRegistry } from './skill-registry';
 import { WebTools } from './web-tools';
 import { PromptComposer } from './prompt-composer';
+import { fixPlatformPath } from './platform-env';
+import { UpdaterService } from './updater';
 
 let mainWindow: BrowserWindow | null = null;
 let spotlightWindow: BrowserWindow | null = null;
@@ -21,6 +23,7 @@ let skillRegistry: SkillRegistry;
 let webTools: WebTools;
 let promptComposer: PromptComposer;
 let bridge: OpenCodeBridge;
+let updater: UpdaterService;
 
 const isDev = process.env.NODE_ENV === 'development';
 const isSmokeTest = process.argv.includes('--smoke-test');
@@ -43,12 +46,19 @@ function getAppIconPath(): string | undefined {
 }
 
 function createMainWindow() {
+  const isMac = process.platform === 'darwin';
   mainWindow = new BrowserWindow({
     width: 1440,
     height: 920,
     minWidth: 920,
     minHeight: 620,
-    frame: false,
+    frame: isMac ? true : false,
+    ...(isMac
+      ? {
+          titleBarStyle: 'hiddenInset' as const,
+          trafficLightPosition: { x: 14, y: 14 },
+        }
+      : {}),
     backgroundColor: '#262624',
     icon: getAppIconPath(),
     webPreferences: {
@@ -64,6 +74,36 @@ function createMainWindow() {
   mainWindow.on('closed', () => {
     mainWindow = null;
   });
+}
+
+function setupMacMenu() {
+  if (process.platform !== 'darwin') return;
+  const template: Electron.MenuItemConstructorOptions[] = [
+    {
+      label: app.name,
+      submenu: [
+        { role: 'about' },
+        {
+          label: 'Check for Updates...',
+          click: () => {
+            updater?.checkForUpdates();
+          },
+        },
+        { type: 'separator' },
+        { role: 'services' },
+        { type: 'separator' },
+        { role: 'hide' },
+        { role: 'hideOthers' },
+        { role: 'unhide' },
+        { type: 'separator' },
+        { role: 'quit' },
+      ],
+    },
+    { role: 'editMenu' },
+    { role: 'viewMenu' },
+    { role: 'windowMenu' },
+  ];
+  Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
 function createSpotlightWindow() {
@@ -301,6 +341,18 @@ function registerIpcHandlers() {
   ipcMain.handle('styles:generate-from-sample', (_, { sample, model }) =>
     bridge.generateStyleFromSample(sample, model)
   );
+
+  // App Info & In-App Updater
+  ipcMain.handle('app:info', () => ({
+    version: app.getVersion(),
+    platform: process.platform,
+    arch: process.arch,
+    isPackaged: app.isPackaged,
+  }));
+  ipcMain.handle('updater:get-status', () => updater.getStatus());
+  ipcMain.handle('updater:check', () => updater.checkForUpdates());
+  ipcMain.handle('updater:download', () => updater.downloadUpdate());
+  ipcMain.handle('updater:install', () => updater.installAndRestart());
 }
 
 function registerGlobalShortcut(shortcut: string) {
@@ -316,6 +368,7 @@ function registerGlobalShortcut(shortcut: string) {
 }
 
 app.whenReady().then(async () => {
+  fixPlatformPath();
   storage = new StorageManager();
   harness = new HarnessEngine();
   mcpHost = new McpHost();
@@ -333,7 +386,9 @@ app.whenReady().then(async () => {
     webTools,
     promptComposer
   );
+  updater = new UpdaterService(() => [mainWindow, spotlightWindow]);
 
+  setupMacMenu();
   registerIpcHandlers();
 
   if (isSmokeTest) {
@@ -368,6 +423,17 @@ app.whenReady().then(async () => {
 
   const settings = storage.getSettings();
   registerGlobalShortcut(settings.spotlightShortcut || 'Alt+Space');
+
+  if (settings.autoCheckUpdates !== false) {
+    setTimeout(() => {
+      updater.checkForUpdates().catch(() => {});
+    }, 6000);
+    setInterval(() => {
+      if (storage.getSettings()?.autoCheckUpdates !== false) {
+        updater.checkForUpdates().catch(() => {});
+      }
+    }, 4 * 60 * 60 * 1000);
+  }
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createMainWindow();

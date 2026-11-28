@@ -27,11 +27,11 @@ export const HARNESS_TOOL_DEFINITIONS = [
   {
     name: 'execute_command',
     description:
-      'Execute a shell command (PowerShell on Windows) in the active workspace directory. Use for running builds, tests, git, scripts, or inspecting system state.',
+      'Execute a shell command (PowerShell on Windows, zsh/bash on macOS/Linux) in the active workspace directory. Use for running builds, tests, git, scripts, or inspecting system state.',
     input_schema: {
       type: 'object',
       properties: {
-        command: { type: 'string', description: 'The PowerShell command to execute' },
+        command: { type: 'string', description: 'The shell command to execute' },
         cwd: { type: 'string', description: 'Optional working directory override' },
       },
       required: ['command'],
@@ -236,7 +236,7 @@ export class HarnessEngine {
       switch (toolName) {
         case 'execute_command': {
           const cwd = checkPath(args.cwd);
-          return await this.runPowerShell(String(args.command || ''), cwd);
+          return await this.runShellCommand(String(args.command || ''), cwd);
         }
 
         case 'read_file': {
@@ -362,9 +362,22 @@ export class HarnessEngine {
     }
   }
 
-  private runPowerShell(command: string, cwd: string): Promise<HarnessToolResult> {
+  private runShellCommand(command: string, cwd: string): Promise<HarnessToolResult> {
     return new Promise((resolve) => {
-      const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command], {
+      let shellBin: string;
+      let shellArgs: string[];
+      if (process.platform === 'win32') {
+        shellBin = 'powershell.exe';
+        shellArgs = ['-NoProfile', '-NonInteractive', '-Command', command];
+      } else if (process.platform === 'darwin') {
+        shellBin = process.env.SHELL || '/bin/zsh';
+        shellArgs = ['-lc', command];
+      } else {
+        shellBin = process.env.SHELL || '/bin/bash';
+        shellArgs = ['-lc', command];
+      }
+
+      const child = spawn(shellBin, shellArgs, {
         cwd,
         stdio: ['ignore', 'pipe', 'pipe'],
         windowsHide: true,

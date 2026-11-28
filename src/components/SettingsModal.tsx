@@ -14,14 +14,18 @@ import {
   Plus,
   RotateCcw,
   Wand2,
+  ArrowDownCircle,
+  RefreshCw,
 } from 'lucide-react';
 import {
+  AppInfo,
   AppSettings,
   MemoryItem,
   ModelOption,
   ProviderId,
   SkillItem,
   StyleItem,
+  UpdateState,
 } from '../types';
 
 export type SettingsTab =
@@ -36,6 +40,8 @@ export type SettingsTab =
 interface SettingsModalProps {
   settings: AppSettings;
   initialTab?: SettingsTab;
+  appInfo: AppInfo | null;
+  updateState: UpdateState | null;
   models: ModelOption[];
   opencodeHealth: { available: boolean; version: string; binaryPath: string };
   memories: MemoryItem[];
@@ -45,6 +51,9 @@ interface SettingsModalProps {
   onRefreshSkills: () => void;
   onRefreshStyles: () => void;
   onOpenMcpModal: () => void;
+  onCheckUpdates: () => void;
+  onDownloadUpdate: () => void;
+  onInstallUpdate: () => void;
   onSave: (settings: AppSettings) => void;
   onClose: () => void;
 }
@@ -52,6 +61,8 @@ interface SettingsModalProps {
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   settings,
   initialTab = 'general',
+  appInfo,
+  updateState,
   models,
   opencodeHealth,
   memories,
@@ -61,6 +72,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onRefreshSkills,
   onRefreshStyles,
   onOpenMcpModal,
+  onCheckUpdates,
+  onDownloadUpdate,
+  onInstallUpdate,
   onSave,
   onClose,
 }) => {
@@ -307,6 +321,114 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         className="w-full rounded-xl border border-claude-border bg-claude-input px-3 py-2 font-mono text-xs text-claude-text"
                       />
                     </div>
+                  </div>
+
+                  {/* Software Updates */}
+                  <div className="space-y-3 rounded-xl border border-claude-border bg-claude-surface p-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <div className="text-sm font-medium text-claude-text">Software Updates</div>
+                        <div className="mt-0.5 text-[11px] text-claude-textMuted">
+                          OpenGravity v{appInfo?.version || updateState?.currentVersion || '1.1.0'}
+                          {appInfo ? ` • ${appInfo.platform}/${appInfo.arch}` : ''}
+                          {updateState?.mode ? ` • ${updateState.mode}` : ''}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={updateState?.status === 'checking' || updateState?.status === 'downloading'}
+                        onClick={onCheckUpdates}
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-claude-borderStrong bg-claude-bg/40 px-3 py-1.5 text-xs font-medium text-claude-text hover:bg-claude-surfaceHover disabled:opacity-50"
+                      >
+                        <RefreshCw
+                          className={`h-3.5 w-3.5 ${
+                            updateState?.status === 'checking' ? 'animate-spin text-claude-accent' : ''
+                          }`}
+                        />
+                        {updateState?.status === 'checking' ? 'Checking...' : 'Check for Updates'}
+                      </button>
+                    </div>
+
+                    {updateState?.status === 'not-available' && (
+                      <div className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500/10 px-2.5 py-1 text-[11px] text-emerald-400">
+                        <CheckCircle2 className="h-3.5 w-3.5" />
+                        You are on the latest version (v{updateState.currentVersion}).
+                      </div>
+                    )}
+
+                    {updateState?.status === 'available' && (
+                      <div className="space-y-2 rounded-lg border border-claude-accent/35 bg-claude-accentSoft p-3">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-medium text-claude-text">
+                            New version v{updateState.latestVersion} is available
+                          </span>
+                          <button
+                            type="button"
+                            onClick={onDownloadUpdate}
+                            className="inline-flex items-center gap-1.5 rounded-lg bg-claude-accent px-3 py-1 text-xs font-medium text-white hover:bg-claude-accentHover"
+                          >
+                            <ArrowDownCircle className="h-3.5 w-3.5" />
+                            Download Update
+                          </button>
+                        </div>
+                        {updateState.releaseNotes && (
+                          <pre className="max-h-28 overflow-y-auto whitespace-pre-wrap font-sans text-[11px] text-claude-textSecondary">
+                            {updateState.releaseNotes}
+                          </pre>
+                        )}
+                      </div>
+                    )}
+
+                    {updateState?.status === 'downloading' && (
+                      <div className="space-y-1.5">
+                        <div className="flex justify-between text-[11px] text-claude-textSecondary">
+                          <span>Downloading v{updateState.latestVersion}...</span>
+                          <span>{updateState.percent ?? 0}%</span>
+                        </div>
+                        <div className="h-2 w-full overflow-hidden rounded-full bg-claude-bg">
+                          <div
+                            className="h-full bg-claude-accent transition-all duration-150"
+                            style={{ width: `${updateState.percent ?? 0}%` }}
+                          />
+                        </div>
+                      </div>
+                    )}
+
+                    {updateState?.status === 'downloaded' && (
+                      <div className="flex items-center justify-between gap-2 rounded-lg border border-emerald-500/35 bg-emerald-500/10 p-3">
+                        <span className="text-xs font-medium text-emerald-400">
+                          v{updateState.latestVersion} downloaded and ready to install.
+                        </span>
+                        <button
+                          type="button"
+                          onClick={onInstallUpdate}
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-claude-accent px-3 py-1 text-xs font-medium text-white hover:bg-claude-accentHover"
+                        >
+                          <RefreshCw className="h-3.5 w-3.5" />
+                          Restart &amp; Update
+                        </button>
+                      </div>
+                    )}
+
+                    {updateState?.status === 'error' && updateState.error && (
+                      <div className="rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-[11px] text-red-400">
+                        Update check failed: {updateState.error}
+                      </div>
+                    )}
+
+                    <label className="flex items-center gap-2.5 pt-1">
+                      <input
+                        type="checkbox"
+                        checked={draft.autoCheckUpdates !== false}
+                        onChange={(e) =>
+                          setDraft({ ...draft, autoCheckUpdates: e.target.checked })
+                        }
+                        className="accent-claude-accent"
+                      />
+                      <span className="text-claude-textSecondary">
+                        Automatically check for updates on startup
+                      </span>
+                    </label>
                   </div>
                 </>
               )}

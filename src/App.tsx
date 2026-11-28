@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import {
   AgentMode,
+  AppInfo,
   AppSettings,
   ArtifactItem,
   AttachmentItem,
@@ -29,6 +30,7 @@ import {
   StreamEvent,
   StyleItem,
   ThinkingLevel,
+  UpdateState,
 } from './types';
 import { Sidebar } from './components/Sidebar';
 import { ChatArea } from './components/ChatArea';
@@ -65,6 +67,8 @@ const MainWorkspace: React.FC = () => {
   const [memories, setMemories] = useState<MemoryItem[]>([]);
   const [skills, setSkills] = useState<SkillItem[]>([]);
   const [styles, setStyles] = useState<StyleItem[]>([]);
+  const [appInfo, setAppInfo] = useState<AppInfo | null>(null);
+  const [updateState, setUpdateState] = useState<UpdateState | null>(null);
   const [opencodeHealth, setOpencodeHealth] = useState({
     available: false,
     version: 'checking...',
@@ -137,13 +141,15 @@ const MainWorkspace: React.FC = () => {
         setActiveConversationId(state.conversations[0].id);
       }
 
-      const [health, modelList, mcpList, memList, skillList, styleList] = await Promise.all([
+      const [health, modelList, mcpList, memList, skillList, styleList, info, upd] = await Promise.all([
         window.openGravity.checkOpencodeHealth(),
         window.openGravity.listModels(),
         window.openGravity.mcpListServers(),
         window.openGravity.memoryList(),
         window.openGravity.skillsList(),
         window.openGravity.stylesList(),
+        window.openGravity.getAppInfo(),
+        window.openGravity.updaterGetStatus(),
       ]);
       setOpencodeHealth(health);
       setModels(modelList);
@@ -151,8 +157,14 @@ const MainWorkspace: React.FC = () => {
       setMemories(memList || []);
       setSkills(skillList || []);
       setStyles(styleList || []);
+      setAppInfo(info);
+      setUpdateState(upd);
     };
     boot();
+    const unsubUpdater = window.openGravity.onUpdaterStatus((st: UpdateState) => {
+      setUpdateState(st);
+    });
+    return () => unsubUpdater();
   }, []);
 
   // Apply theme
@@ -699,6 +711,19 @@ const MainWorkspace: React.FC = () => {
   const activeThinking = activeConversation?.thinking || draftThinking;
   const activeWebEnabled = activeConversation ? Boolean(activeConversation.webEnabled) : draftWebEnabled;
   const activeIncognito = activeConversation ? Boolean(activeConversation.incognito) : draftIncognito;
+  const isMac = appInfo?.platform === 'darwin';
+
+  const handleCheckUpdates = async () => {
+    const st = await window.openGravity.updaterCheck();
+    setUpdateState(st);
+  };
+  const handleDownloadUpdate = async () => {
+    const st = await window.openGravity.updaterDownload();
+    setUpdateState(st);
+  };
+  const handleInstallUpdate = async () => {
+    await window.openGravity.updaterInstall();
+  };
 
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-claude-bg text-claude-text">
@@ -732,12 +757,20 @@ const MainWorkspace: React.FC = () => {
         theme={settings?.theme || 'dark'}
         onToggleTheme={handleToggleTheme}
         userName={settings?.userName || 'Katsumi'}
+        platform={appInfo?.platform || 'win32'}
+        updateState={updateState}
+        onDownloadUpdate={handleDownloadUpdate}
+        onInstallUpdate={handleInstallUpdate}
       />
 
       {/* Main Content Wrapper */}
       <div className="flex min-w-0 min-h-0 flex-1 flex-col overflow-hidden">
         {/* Custom Frameless Titlebar */}
-        <header className="drag-region flex h-12 shrink-0 items-center justify-between border-b border-claude-border pl-3.5 pr-1">
+        <header
+          className={`drag-region flex h-12 shrink-0 items-center justify-between border-b border-claude-border pr-2 ${
+            isMac && sidebarCollapsed ? 'pl-20' : 'pl-3.5'
+          }`}
+        >
           <div className="no-drag relative flex min-w-0 items-center gap-2">
             {sidebarCollapsed && (
               <button
@@ -901,30 +934,34 @@ const MainWorkspace: React.FC = () => {
               </button>
             )}
 
-            <button
-              type="button"
-              onClick={() => window.openGravity.windowControl('minimize')}
-              aria-label="Minimize window"
-              className="flex h-full w-11 items-center justify-center text-claude-textMuted transition hover:bg-claude-surfaceHover hover:text-claude-text"
-            >
-              <Minus className="h-3.5 w-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={() => window.openGravity.windowControl('maximize')}
-              aria-label="Maximize window"
-              className="flex h-full w-11 items-center justify-center text-claude-textMuted transition hover:bg-claude-surfaceHover hover:text-claude-text"
-            >
-              <Square className="h-3 w-3" />
-            </button>
-            <button
-              type="button"
-              onClick={() => window.openGravity.windowControl('close')}
-              aria-label="Close window"
-              className="flex h-full w-11 items-center justify-center text-claude-textMuted transition hover:bg-red-500/80 hover:text-white"
-            >
-              <X className="h-4 w-4" />
-            </button>
+            {!isMac && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => window.openGravity.windowControl('minimize')}
+                  aria-label="Minimize window"
+                  className="flex h-full w-11 items-center justify-center text-claude-textMuted transition hover:bg-claude-surfaceHover hover:text-claude-text"
+                >
+                  <Minus className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => window.openGravity.windowControl('maximize')}
+                  aria-label="Maximize window"
+                  className="flex h-full w-11 items-center justify-center text-claude-textMuted transition hover:bg-claude-surfaceHover hover:text-claude-text"
+                >
+                  <Square className="h-3 w-3" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => window.openGravity.windowControl('close')}
+                  aria-label="Close window"
+                  className="flex h-full w-11 items-center justify-center text-claude-textMuted transition hover:bg-red-500/80 hover:text-white"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </>
+            )}
           </div>
         </header>
 
@@ -1098,6 +1135,8 @@ const MainWorkspace: React.FC = () => {
         <SettingsModal
           settings={settings}
           initialTab={settingsTab}
+          appInfo={appInfo}
+          updateState={updateState}
           models={models}
           opencodeHealth={opencodeHealth}
           memories={memories}
@@ -1107,6 +1146,9 @@ const MainWorkspace: React.FC = () => {
           onRefreshSkills={refreshSkills}
           onRefreshStyles={refreshStyles}
           onOpenMcpModal={() => setShowMcpModal(true)}
+          onCheckUpdates={handleCheckUpdates}
+          onDownloadUpdate={handleDownloadUpdate}
+          onInstallUpdate={handleInstallUpdate}
           onSave={handleSaveSettings}
           onClose={() => setShowSettingsModal(false)}
         />

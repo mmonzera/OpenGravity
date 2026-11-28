@@ -1,38 +1,49 @@
 # OpenGravity — Claude Desktop × OpenCode Go
 
-A full-featured **Claude Desktop clone** built with **Electron + React + TypeScript + Tailwind CSS**, powered directly by **OpenCode Go** (`opencode-go/*` models), with a built-in **Agentic Harness**, **Native MCP Host**, **Split-View Live Artifacts**, **Projects & Knowledge Base**, and a global **Quick Launcher (`Alt+Space`)**.
+A full-featured, local-first **Claude Desktop workspace** built with **Electron + React + TypeScript + Tailwind CSS**, powered directly by **OpenCode Go** (`opencode-go/*` models) and Direct API providers, with **Parity Wave 1** capabilities, **1MCP Unified Hub**, **In-App Auto-Updater**, and **Windows + macOS** support.
 
 ---
 
 ## Features
 
-- **OpenCode Go Engine Integration**
-  - Connects directly to `opencode` CLI (`opencode run --format json --thinking --model opencode-go/...`) with session continuity (`--session`) and live thinking/tool-use streaming.
-  - Auto-discovers installed `opencode-go/*` models (`gemini-4-argon`, `claude-haiku-5-5`, `gpt-6-luna`, `deepseek-v4-pro`, `kimi-k3.1-pro`, `qwen4-max`, `grok-4.7`, etc.) and supports direct API keys for OpenCode Go, Anthropic, OpenAI, Google Gemini, OpenRouter, and Ollama.
-- **Live Split-View Artifacts Panel**
-  - Renders `<antArtifact>` and fenced blocks live in a resizable side-by-side preview drawer: **HTML + Tailwind**, **React / JSX**, **SVG**, **Mermaid Diagrams**, **Markdown**, and syntax-highlighted **Code** with version switching (`v1`, `v2`, ...), Copy, and Save to Disk.
-- **Agentic Harness & Permission Gate**
-  - Built-in workspace tools (`execute_command`, `read_file`, `write_file`, `edit_file`, `list_directory`, `search_files`, `capture_screen`).
-  - Three modes: **Chat**, **Harness (Ask Permission)** with interactive **Approve / Always Allow / Deny** cards, and **Auto**.
-- **Native MCP (Model Context Protocol) Host**
-  - Automatically syncs and loads stdio MCP servers from `~/.config/opencode/opencode.json` and `%APPDATA%/Claude/claude_desktop_config.json`.
-  - Connect/disconnect servers, inspect discovered tools, test-run tools from the UI, and add new MCP servers directly to `opencode.json`.
-- **Projects & Knowledge Base**
-  - Group conversations by project, bind a local workspace folder for the Harness, define custom system instructions, and attach Knowledge Base files.
-- **Global Spotlight Quick Launcher (`Alt+Space` / `Ctrl+Shift+Space`)**
-  - Floating always-on-top prompt bar with instant screenshot capture and one-click transfer into the main workspace.
+- **OpenCode Go & Multi-Provider Engine**
+  - Connects directly to `opencode` CLI (`opencode run --format json`) with session continuity and live thinking/tool-use streaming.
+  - Supports Direct APIs for OpenCode Go, Anthropic (native `/v1/messages` + extended thinking), OpenAI, Google Gemini, OpenRouter, and Ollama.
+- **Parity Wave 1 Capabilities**
+  - **Message Controls & Branching**: Edit user prompts or retry assistant replies to create conversation branches (`‹ 1/2 ›`), AI auto-titling, and Markdown/JSON export.
+  - **Long-Term Memory**: SQLite FTS5 BM25 retrieval (`global` & `project`), secret/credential filter, and 2-minute idle extraction toast (`Save` / `Skip`).
+  - **Skills & Styles**: Progressive-disclosure `~/.opengravity/skills/<name>/SKILL.md` (`load_skill`) + response style presets & sample-based style generator.
+  - **Web Search & Fetch**: DuckDuckGo, SearXNG, Brave, and Tavily search + Readability/Turndown `web_fetch` with SSRF guard and `[n]` citations.
+  - **Thinking & Workspace Jail**: Per-chat Extended Thinking (`off` / `low` / `med` / `high`) and strict workspace path jail with approval prompts.
+- **Native MCP Host & 1MCP Unified Hub**
+  - Syncs with `~/.config/opencode/opencode.json` and Claude Desktop config (`%APPDATA%/Claude/claude_desktop_config.json` on Windows, `~/Library/Application Support/Claude/claude_desktop_config.json` on macOS).
+  - Includes a **1MCP Bundled Hub** tab with 1-click presets and a **Lazy MCP Router** (`mcp_search_tools` / `mcp_call_tool`) to prevent context bloat.
+- **In-App Software Updates**
+  - Checks GitHub Releases (`mmonzera/OpenGravity`) automatically on startup or manually via **Settings → General → Software Updates**.
+  - Supports silent `electron-updater` (Windows NSIS / signed macOS), direct installer streaming (macOS `.dmg` / Windows Portable), and local `git pull` source updates.
 
 ---
 
-## Installation (Windows)
+## Installation
 
-Download the latest installer or portable executable from [**GitHub Releases**](https://github.com/mmonzera/OpenGravity/releases):
-- `OpenGravity-1.0.0-nsis-x64.exe` — Windows NSIS Installer
-- `OpenGravity-1.0.0-portable-x64.exe` — Portable Standalone Executable
+Download the latest release from [**GitHub Releases**](https://github.com/mmonzera/OpenGravity/releases):
+
+### Windows
+- `OpenGravity-<version>-Setup-x64.exe` — Windows NSIS Installer (supports automatic in-app updates)
+- `OpenGravity-<version>-Portable-x64.exe` — Portable Standalone Executable
+
+### macOS (Apple Silicon `arm64` & Intel `x64`)
+- `OpenGravity-<version>-macOS-arm64.dmg` (Apple Silicon M1/M2/M3/M4)
+- `OpenGravity-<version>-macOS-x64.dmg` (Intel)
+
+> **Unsigned macOS build note:** If macOS Gatekeeper warns that the app is damaged or from an unidentified developer, drag `OpenGravity.app` to `/Applications` and run once in Terminal:
+> ```bash
+> xattr -cr /Applications/OpenGravity.app
+> ```
 
 ---
 
-## Development
+## Development & Publishing Releases
 
 ```bash
 # Install dependencies
@@ -44,8 +55,18 @@ npm run dev
 # Build TypeScript + Vite + Electron production bundle
 npm run build
 
-# Build Windows NSIS Setup & Portable .exe into release/
-npm run dist
+# Build Windows installers into release/
+npm run dist:win
+
+# Build macOS DMG + ZIP (on macOS) into release/
+npm run dist:mac
+```
+
+To trigger the multi-OS GitHub Actions release build (`.github/workflows/release.yml`) and publish Windows + macOS installers to GitHub Releases:
+
+```bash
+git tag v1.1.0
+git push origin v1.1.0
 ```
 
 ---

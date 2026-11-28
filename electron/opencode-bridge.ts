@@ -9,6 +9,7 @@ import { MemoryService } from './memory-service';
 import { SkillRegistry } from './skill-registry';
 import { WebTools } from './web-tools';
 import { PromptComposer } from './prompt-composer';
+import { getDefaultOpenCodeBinary } from './platform-env';
 
 export type ThinkingLevel = 'off' | 'low' | 'med' | 'high';
 
@@ -71,15 +72,7 @@ export class OpenCodeBridge {
     const settings = this.storage.getSettings();
     const configured = settings?.opencodeBinaryPath;
     if (configured && fs.existsSync(configured)) return configured;
-
-    const candidates = [
-      path.join(os.homedir(), 'AppData', 'Roaming', 'npm', 'node_modules', '@opencode', 'cli', 'bin', 'opencode.exe'),
-      path.join(os.homedir(), 'AppData', 'Roaming', 'npm', 'opencode.cmd'),
-    ];
-    for (const c of candidates) {
-      if (fs.existsSync(c)) return c;
-    }
-    return 'opencode';
+    return getDefaultOpenCodeBinary();
   }
 
   private spawnBinary(bin: string, args: string[], opts: any): ChildProcess {

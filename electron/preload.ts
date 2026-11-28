@@ -92,4 +92,16 @@ contextBridge.exposeInMainWorld('openGravity', {
   stylesDelete: (id: string) => ipcRenderer.invoke('styles:delete', id),
   stylesGenerateFromSample: (payload: any) =>
     ipcRenderer.invoke('styles:generate-from-sample', payload),
+
+  // App Info & In-App Updater
+  getAppInfo: () => ipcRenderer.invoke('app:info'),
+  updaterGetStatus: () => ipcRenderer.invoke('updater:get-status'),
+  updaterCheck: () => ipcRenderer.invoke('updater:check'),
+  updaterDownload: () => ipcRenderer.invoke('updater:download'),
+  updaterInstall: () => ipcRenderer.invoke('updater:install'),
+  onUpdaterStatus: (callback: (state: any) => void) => {
+    const listener = (_: any, data: any) => callback(data);
+    ipcRenderer.on('updater:status', listener);
+    return () => ipcRenderer.removeListener('updater:status', listener);
+  },
 });

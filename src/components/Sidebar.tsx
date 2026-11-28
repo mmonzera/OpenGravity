@@ -17,8 +17,10 @@ import {
   Brain,
   SunMoon,
   ChevronDown,
+  ArrowDownCircle,
+  RefreshCw,
 } from 'lucide-react';
-import { Conversation, Project, ThemeMode } from '../types';
+import { Conversation, Project, ThemeMode, UpdateState } from '../types';
 
 interface SidebarProps {
   collapsed: boolean;
@@ -43,6 +45,10 @@ interface SidebarProps {
   theme: ThemeMode;
   onToggleTheme: () => void;
   userName: string;
+  platform: string;
+  updateState: UpdateState | null;
+  onDownloadUpdate: () => void;
+  onInstallUpdate: () => void;
 }
 
 function getDateBucket(ts: number): 'Today' | 'Yesterday' | 'Previous 7 days' | 'Older' {
@@ -78,8 +84,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
   theme,
   onToggleTheme,
   userName,
+  platform,
+  updateState,
+  onDownloadUpdate,
+  onInstallUpdate,
 }) => {
   const [showUserMenu, setShowUserMenu] = useState(false);
+  const isMac = platform === 'darwin';
 
   const groupedRecent = useMemo(() => {
     const recent = conversations.filter((c) => !c.starred);
@@ -102,7 +113,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
   return (
     <aside className="flex h-full w-[288px] shrink-0 flex-col border-r border-claude-border bg-claude-sidebar select-none">
       {/* Top Header */}
-      <div className="drag-region flex h-12 shrink-0 items-center justify-between px-3.5">
+      <div
+        className={`drag-region flex h-12 shrink-0 items-center justify-between pr-3.5 ${
+          isMac ? 'pl-20' : 'pl-3.5'
+        }`}
+      >
         <div className="no-drag flex min-w-0 items-center gap-2">
           <Sparkles className="h-4 w-4 shrink-0 text-claude-accent" />
           <span className="truncate font-serif text-[16px] font-medium tracking-tight text-claude-text">
@@ -241,6 +256,65 @@ export const Sidebar: React.FC<SidebarProps> = ({
           })
         )}
       </div>
+
+      {/* In-App Update Banner */}
+      {updateState &&
+        (updateState.status === 'available' ||
+          updateState.status === 'downloading' ||
+          updateState.status === 'downloaded') && (
+          <div className="mx-2.5 mb-2 rounded-xl border border-claude-accent/35 bg-claude-accentSoft p-2.5 text-xs">
+            {updateState.status === 'available' && (
+              <div className="flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="truncate font-medium text-claude-text">
+                    Update v{updateState.latestVersion}
+                  </div>
+                  <div className="text-[10px] text-claude-textSecondary">Ready to download</div>
+                </div>
+                <button
+                  type="button"
+                  onClick={onDownloadUpdate}
+                  className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-claude-accent px-2.5 py-1 text-[11px] font-medium text-white hover:bg-claude-accentHover"
+                >
+                  <ArrowDownCircle className="h-3 w-3" />
+                  Update
+                </button>
+              </div>
+            )}
+            {updateState.status === 'downloading' && (
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-[11px] font-medium text-claude-text">
+                  <span>Downloading v{updateState.latestVersion}...</span>
+                  <span>{updateState.percent ?? 0}%</span>
+                </div>
+                <div className="h-1.5 w-full overflow-hidden rounded-full bg-claude-bg/60">
+                  <div
+                    className="h-full bg-claude-accent transition-all duration-150"
+                    style={{ width: `${updateState.percent ?? 0}%` }}
+                  />
+                </div>
+              </div>
+            )}
+            {updateState.status === 'downloaded' && (
+              <div className="flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="truncate font-medium text-claude-text">
+                    v{updateState.latestVersion} ready
+                  </div>
+                  <div className="text-[10px] text-claude-textSecondary">Restart to apply</div>
+                </div>
+                <button
+                  type="button"
+                  onClick={onInstallUpdate}
+                  className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-claude-accent px-2.5 py-1 text-[11px] font-medium text-white hover:bg-claude-accentHover"
+                >
+                  <RefreshCw className="h-3 w-3" />
+                  Install
+                </button>
+              </div>
+            )}
+          </div>
+        )}
 
       {/* Footer User Menu */}
       <div className="relative shrink-0 border-t border-claude-border p-2.5">

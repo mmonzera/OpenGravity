@@ -159,12 +159,27 @@ function wrapPngInIco(pngBuffersWithSizes) {
   return Buffer.concat([header, ...entries, ...pngBuffersWithSizes.map((p) => p.png)]);
 }
 
+function wrapPngsInIcns(entriesWithTypes) {
+  const blocks = entriesWithTypes.map(({ type, png }) => {
+    const header = Buffer.alloc(8);
+    header.write(type, 0, 4, 'ascii');
+    header.writeUInt32BE(8 + png.length, 4);
+    return Buffer.concat([header, png]);
+  });
+  const totalLen = 8 + blocks.reduce((acc, b) => acc + b.length, 0);
+  const rootHeader = Buffer.alloc(8);
+  rootHeader.write('icns', 0, 4, 'ascii');
+  rootHeader.writeUInt32BE(totalLen, 4);
+  return Buffer.concat([rootHeader, ...blocks]);
+}
+
 const root = path.resolve(__dirname, '..');
 const buildDir = path.join(root, 'build');
 const publicDir = path.join(root, 'public');
 fs.mkdirSync(buildDir, { recursive: true });
 fs.mkdirSync(publicDir, { recursive: true });
 
+const png512 = encodePng(512, renderRgbaIcon(512));
 const png256 = encodePng(256, renderRgbaIcon(256));
 const png64 = encodePng(64, renderRgbaIcon(64));
 const png32 = encodePng(32, renderRgbaIcon(32));
@@ -173,8 +188,13 @@ const ico = wrapPngInIco([
   { size: 64, png: png64 },
   { size: 32, png: png32 },
 ]);
+const icns = wrapPngsInIcns([
+  { type: 'ic08', png: png256 },
+  { type: 'ic09', png: png512 },
+]);
 
-fs.writeFileSync(path.join(publicDir, 'icon.png'), png256);
-fs.writeFileSync(path.join(buildDir, 'icon.png'), png256);
+fs.writeFileSync(path.join(publicDir, 'icon.png'), png512);
+fs.writeFileSync(path.join(buildDir, 'icon.png'), png512);
 fs.writeFileSync(path.join(buildDir, 'icon.ico'), ico);
-console.log('Generated public/icon.png, build/icon.png, and build/icon.ico');
+fs.writeFileSync(path.join(buildDir, 'icon.icns'), icns);
+console.log('Generated public/icon.png (512x512), build/icon.png, build/icon.ico, and build/icon.icns');
