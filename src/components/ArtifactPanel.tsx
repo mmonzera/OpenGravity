@@ -95,6 +95,348 @@ const STARTER_DESIGN_CARDS = [
   },
 ];
 
+interface DraftingTelemetry {
+  hasTokens: boolean;
+  hasHeader: boolean;
+  hasHeroOrMain: boolean;
+  hasAssetsOrCards: boolean;
+  hasLogic: boolean;
+  phaseLabel: string;
+  tailLines: string[];
+  hasRenderableBody: boolean;
+}
+
+function deriveDraftingTelemetry(art: ArtifactItem): DraftingTelemetry {
+  const content = art.content || '';
+  const hasTokens = /<style|@import|tailwind|className=|viewBox=/i.test(content);
+  const hasHeader = /<(nav|header)\b/i.test(content);
+  const hasHeroOrMain = /<(main|section|h1|svg|path|g)\b/i.test(content);
+  const hasAssetsOrCards = /<(img|grid|article|card|canvas|footer)\b|opengravity-asset:\/\//i.test(content);
+  const hasLogic = /<script|useState|useEffect|addEventListener|onClick|transition/i.test(content);
+
+  let phaseLabel = 'Drafting interface architecture...';
+  if (hasLogic) phaseLabel = 'Wiring interactive states & motion...';
+  else if (hasAssetsOrCards) phaseLabel = 'Composing visual cards & media assets...';
+  else if (hasHeroOrMain) phaseLabel = 'Laying out hero & primary surfaces...';
+  else if (hasHeader) phaseLabel = 'Structuring navigation & header chrome...';
+  else if (hasTokens) phaseLabel = 'Establishing typography & color tokens...';
+
+  const nonEmpty = content
+    .split(/\r?\n/)
+    .map((l) => l.trimEnd())
+    .filter((l) => l.trim().length > 0);
+  const tailLines = nonEmpty.slice(-2).map((l) => (l.length > 74 ? `${l.slice(0, 71)}...` : l));
+
+  const hasRenderableBody =
+    art.type !== 'react' &&
+    ((/<body[\s>]/i.test(content) && content.length > 260) ||
+      (art.type === 'svg' && /<svg[\s>]/i.test(content) && content.length > 140));
+
+  return {
+    hasTokens,
+    hasHeader,
+    hasHeroOrMain,
+    hasAssetsOrCards,
+    hasLogic,
+    phaseLabel,
+    tailLines,
+    hasRenderableBody,
+  };
+}
+
+interface LiveDraftingOverlayProps {
+  artifact: ArtifactItem;
+  visible: boolean;
+  fadingOut: boolean;
+  canvasScale?: number;
+}
+
+const LiveDraftingOverlay: React.FC<LiveDraftingOverlayProps> = ({
+  artifact,
+  visible,
+  fadingOut,
+  canvasScale,
+}) => {
+  if (!visible) return null;
+  const t = deriveDraftingTelemetry(artifact);
+  const hudScale = canvasScale ? Math.min(1.35, Math.max(0.85, 0.72 / canvasScale)) : 1;
+  const milestones = [
+    { key: 'tokens', label: 'Tokens', done: t.hasTokens },
+    { key: 'header', label: 'Header', done: t.hasHeader },
+    { key: 'layout', label: 'Layout', done: t.hasHeroOrMain },
+    { key: 'visuals', label: 'Visuals', done: t.hasAssetsOrCards },
+    { key: 'logic', label: 'Logic', done: t.hasLogic },
+  ];
+
+  return (
+    <div
+      data-drafting-overlay="1"
+      className={`pointer-events-none absolute inset-0 z-20 flex items-center justify-center overflow-hidden og-draft-veil ${
+        t.hasRenderableBody
+          ? 'bg-[#0A0D16]/48 backdrop-blur-[2px]'
+          : 'bg-[#0A0D16]/90 backdrop-blur-md'
+      } ${fadingOut ? 'scale-[0.985] opacity-0' : 'scale-100 opacity-100'}`}
+      style={{
+        backgroundImage: 'radial-gradient(rgba(168,178,200,0.10) 1px, transparent 1px)',
+        backgroundSize: '18px 18px',
+      }}
+    >
+      {/* Top laser sweep + vertical scanline */}
+      <div className="agy-card-sweep absolute inset-0 pointer-events-none" />
+      <div className="og-scanline" />
+
+      {/* Centered Studio Blueprint HUD */}
+      <div
+        style={hudScale !== 1 ? { transform: `scale(${hudScale})` } : undefined}
+        className="relative z-10 w-[min(88%,420px)] rounded-2xl border border-[#7C5CFF]/35 bg-[#0D101B]/95 p-4 text-left shadow-[0_24px_64px_rgba(0,0,0,0.68)] backdrop-blur-xl"
+      >
+        <div className="flex items-center justify-between gap-2.5">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <div className="agy-orbit-ring flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[#7C5CFF]/15 text-[#A78BFA]">
+              <Sparkles className="h-3.5 w-3.5" />
+            </div>
+            <div className="min-w-0">
+              <div className="agy-shimmer-text truncate text-xs font-semibold">
+                Drafting {artifact.title}
+              </div>
+              <div className="truncate text-[10.5px] text-[#94A3B8]">{t.phaseLabel}</div>
+            </div>
+          </div>
+          <span className="shrink-0 rounded-md border border-white/10 bg-white/5 px-2 py-0.5 font-mono text-[10px] tabular-nums text-[#CBD5E1]">
+            {artifact.lineCount || 1} lines
+          </span>
+        </div>
+
+        {/* Live Miniature Blueprint Wireframe */}
+        <div className="mt-3 space-y-2 rounded-xl border border-white/10 bg-[#080A12] p-3">
+          {/* Header zone */}
+          <div
+            className={`flex items-center justify-between rounded-lg border px-2.5 py-1.5 transition-colors duration-200 ${
+              t.hasHeader
+                ? 'border-[#7C5CFF]/50 bg-[#7C5CFF]/12'
+                : 'og-blueprint-bar border-white/10 bg-white/[0.03]'
+            }`}
+          >
+            <div className="h-2 w-12 rounded-full bg-white/25" />
+            <div className="flex gap-1.5">
+              <div className="h-1.5 w-6 rounded-full bg-white/15" />
+              <div className="h-1.5 w-6 rounded-full bg-white/15" />
+              <div className="h-2 w-8 rounded-full bg-[#22D3EE]/40" />
+            </div>
+          </div>
+
+          {/* Hero zone */}
+          <div
+            className={`rounded-lg border p-2.5 transition-colors duration-200 ${
+              t.hasHeroOrMain
+                ? 'border-[#22D3EE]/45 bg-[#22D3EE]/10'
+                : 'og-blueprint-bar border-white/10 bg-white/[0.025]'
+            }`}
+            style={{ animationDelay: '80ms' }}
+          >
+            <div className="h-2.5 w-2/3 rounded-full bg-white/25" />
+            <div className="mt-1.5 h-1.5 w-4/5 rounded-full bg-white/15" />
+            <div className="mt-2.5 flex gap-2">
+              <div className="h-3.5 w-14 rounded-full bg-gradient-to-r from-[#7C5CFF]/70 to-[#22D3EE]/70" />
+              <div className="h-3.5 w-12 rounded-full border border-white/15 bg-white/5" />
+            </div>
+          </div>
+
+          {/* 3-Column Feature / Asset Grid */}
+          <div className="grid grid-cols-3 gap-2">
+            {[0, 1, 2].map((colIdx) => (
+              <div
+                key={colIdx}
+                className={`h-8 rounded-lg border transition-colors duration-200 ${
+                  t.hasAssetsOrCards
+                    ? 'border-[#7C5CFF]/40 bg-[#7C5CFF]/10'
+                    : 'og-blueprint-bar border-white/10 bg-white/[0.02]'
+                }`}
+                style={{ animationDelay: `${(colIdx + 1) * 70}ms` }}
+              />
+            ))}
+          </div>
+        </div>
+
+        {/* 5 Milestone Pills */}
+        <div className="mt-2.5 flex flex-wrap items-center gap-1">
+          {milestones.map((m) => (
+            <span
+              key={m.key}
+              className={`rounded-md px-1.5 py-0.5 text-[9.5px] font-medium transition-colors duration-200 ${
+                m.done
+                  ? 'border border-[#22D3EE]/40 bg-[#22D3EE]/12 text-[#67E8F9]'
+                  : 'border border-white/5 bg-white/[0.03] text-[#64748B]'
+              }`}
+            >
+              {m.done ? '✓ ' : ''}
+              {m.label}
+            </span>
+          ))}
+        </div>
+
+        {/* Live 2-Line Code Stream Strip */}
+        <div className="mt-2.5 overflow-hidden rounded-lg border border-white/10 bg-black/50 px-2.5 py-1.5 font-mono text-[10px] leading-relaxed text-[#94A3B8]">
+          {t.tailLines.length > 0 ? (
+            t.tailLines.map((line, idx) => (
+              <div key={idx} className="truncate">
+                {line}
+                {idx === t.tailLines.length - 1 && (
+                  <span className="agy-streaming-caret" aria-hidden="true" />
+                )}
+              </div>
+            ))
+          ) : (
+            <div className="flex items-center">
+              <span>Initializing canvas frame...</span>
+              <span className="agy-streaming-caret" aria-hidden="true" />
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};
+
+interface ArtboardPreviewSurfaceProps {
+  artifact: ArtifactItem;
+  includeBridge: boolean;
+  inspectMode: boolean;
+  iframeKey: string;
+  iframeRef: React.Ref<HTMLIFrameElement>;
+  iframeClassName: string;
+  canvasScale?: number;
+  onSettledChange?: (settled: boolean) => void;
+}
+
+const ArtboardPreviewSurface: React.FC<ArtboardPreviewSurfaceProps> = ({
+  artifact,
+  includeBridge,
+  inspectMode,
+  iframeKey,
+  iframeRef,
+  iframeClassName,
+  canvasScale,
+  onSettledChange,
+}) => {
+  const streaming = Boolean(artifact.isStreaming);
+  const [throttledHtml, setThrottledHtml] = useState<string>(() =>
+    streaming && artifact.type === 'react'
+      ? ''
+      : buildArtifactHtml(artifact, { includeBridge, inspectMode })
+  );
+  const [overlayVisible, setOverlayVisible] = useState(streaming);
+  const [overlayFading, setOverlayFading] = useState(false);
+  const [settledRing, setSettledRing] = useState(false);
+
+  const lastRenderAtRef = useRef(0);
+  const throttleTimerRef = useRef<number | null>(null);
+  const prevStreamingRef = useRef(streaming);
+
+  useEffect(() => {
+    if (!streaming) {
+      if (throttleTimerRef.current) {
+        window.clearTimeout(throttleTimerRef.current);
+        throttleTimerRef.current = null;
+      }
+      setThrottledHtml(buildArtifactHtml(artifact, { includeBridge, inspectMode }));
+      lastRenderAtRef.current = Date.now();
+      return;
+    }
+
+    if (artifact.type === 'react') {
+      // Wait for complete TSX/JSX before Babel compilation to avoid transient syntax error flashes
+      setThrottledHtml('');
+      return;
+    }
+
+    const elapsed = Date.now() - lastRenderAtRef.current;
+    const renderNow = () => {
+      lastRenderAtRef.current = Date.now();
+      setThrottledHtml(buildArtifactHtml(artifact, { includeBridge, inspectMode }));
+    };
+
+    if (elapsed >= 550) {
+      renderNow();
+    } else if (!throttleTimerRef.current) {
+      throttleTimerRef.current = window.setTimeout(() => {
+        throttleTimerRef.current = null;
+        renderNow();
+      }, 550 - elapsed);
+    }
+
+    return () => {
+      if (throttleTimerRef.current) {
+        window.clearTimeout(throttleTimerRef.current);
+        throttleTimerRef.current = null;
+      }
+    };
+  }, [artifact.content, artifact.version, artifact.type, streaming, includeBridge, inspectMode]);
+
+  useEffect(() => {
+    const wasStreaming = prevStreamingRef.current;
+    prevStreamingRef.current = streaming;
+
+    if (streaming) {
+      setOverlayVisible(true);
+      setOverlayFading(false);
+      setSettledRing(false);
+      onSettledChange?.(false);
+      return;
+    }
+
+    if (wasStreaming && !streaming) {
+      setOverlayFading(true);
+      setSettledRing(true);
+      onSettledChange?.(true);
+      const fadeTimer = window.setTimeout(() => {
+        setOverlayVisible(false);
+        setOverlayFading(false);
+      }, 280);
+      const settleTimer = window.setTimeout(() => {
+        setSettledRing(false);
+        onSettledChange?.(false);
+      }, 1100);
+      return () => {
+        window.clearTimeout(fadeTimer);
+        window.clearTimeout(settleTimer);
+      };
+    }
+
+    setOverlayVisible(false);
+    setOverlayFading(false);
+  }, [streaming]);
+
+  return (
+    <div className="relative h-full w-full overflow-hidden bg-[#0B0E17]">
+      {throttledHtml && (
+        <iframe
+          ref={iframeRef}
+          key={iframeKey}
+          title={artifact.title}
+          sandbox="allow-scripts"
+          srcDoc={throttledHtml}
+          className={iframeClassName}
+        />
+      )}
+
+      <LiveDraftingOverlay
+        artifact={artifact}
+        visible={overlayVisible}
+        fadingOut={overlayFading}
+        canvasScale={canvasScale}
+      />
+
+      {settledRing && (
+        <div
+          aria-hidden="true"
+          className="og-settle-ring pointer-events-none absolute inset-0 z-30 rounded-[inherit]"
+        />
+      )}
+    </div>
+  );
+};
+
 export const ArtifactPanel: React.FC<ArtifactPanelProps> = ({
   artifacts,
   activeArtifactId,
@@ -135,6 +477,7 @@ export const ArtifactPanel: React.FC<ArtifactPanelProps> = ({
 
   // Per-frame viewport overrides (keyed by artifact id)
   const [viewportOverrides, setViewportOverrides] = useState<Record<string, ViewportPreset>>({});
+  const [settledArtIds, setSettledArtIds] = useState<Record<string, boolean>>({});
 
   // Point-to-Edit Inspector state
   const [inspectMode, setInspectMode] = useState(false);
@@ -530,11 +873,6 @@ export const ArtifactPanel: React.FC<ArtifactPanelProps> = ({
     };
   }, [tab, canCanvasMode, Boolean(active), applyCanvasZoomAtClientPoint]);
 
-  const singlePreviewSrcDoc = useMemo(
-    () => (active ? buildArtifactHtml(active, { includeBridge: true, inspectMode }) : ''),
-    [active, inspectMode]
-  );
-
   const cycleArtboardViewport = (art: ArtifactItem) => {
     const order: ViewportPreset[] = ['desktop', 'tablet', 'mobile', 'square'];
     const cur = resolveArtboardDimensions(viewportOverrides[art.id] || art.viewport, art.type).preset;
@@ -605,46 +943,77 @@ export const ArtifactPanel: React.FC<ArtifactPanelProps> = ({
         </div>
 
         <div
-          className="flex flex-1 flex-col items-center justify-center overflow-y-auto p-6"
+          className="relative flex flex-1 flex-col items-center justify-center overflow-y-auto p-6"
           style={{
             backgroundColor: '#0A0D14',
             backgroundImage: 'radial-gradient(rgba(168,178,200,0.12) 1px, transparent 1px)',
             backgroundSize: '20px 20px',
           }}
         >
-          <div className="max-w-lg text-center">
-            <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-2xl border border-claude-borderStrong bg-claude-surface text-claude-accent shadow-lg">
-              <Sparkles className="h-6 w-6" />
-            </div>
-            <h3 className="text-base font-semibold text-claude-text">
-              Canvas Siap Menerima Desain UI
-            </h3>
-            <p className="mt-1.5 text-xs leading-relaxed text-claude-textMuted">
-              Minta AI membuat landing page, beberapa screen sekaligus, komponen React (`lucide-react`, `recharts`, Tailwind), atau tulis file `.html`/`.tsx` di mode Agent — semua otomatis tampil hidup di kanvas ini.
-            </p>
-          </div>
-
-          {onAskAi && (
-            <div className="mt-6 grid w-full max-w-xl grid-cols-1 gap-2.5 sm:grid-cols-2">
-              {STARTER_DESIGN_CARDS.map((card) => (
-                <button
-                  key={card.id}
-                  type="button"
-                  onClick={() => onAskAi(card.prompt)}
-                  className="group rounded-xl border border-claude-border bg-claude-surface/90 p-3.5 text-left transition hover:border-claude-accent/60 hover:bg-claude-surfaceHover"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-semibold text-claude-text group-hover:text-claude-accent">
-                      {card.title}
-                    </span>
-                    <span className="shrink-0 rounded-full bg-claude-accentSoft px-2 py-0.5 text-[10px] font-medium text-claude-accent">
-                      {card.badge}
-                    </span>
+          {isStreaming ? (
+            <div className="og-artboard-enter relative w-full max-w-md overflow-hidden rounded-2xl border border-[#7C5CFF]/35 bg-[#0D101B]/95 p-5 shadow-2xl">
+              <div className="agy-card-sweep pointer-events-none absolute inset-0" />
+              <div className="og-scanline" />
+              <div className="relative z-10 flex items-center gap-3">
+                <div className="agy-orbit-ring flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#7C5CFF]/15 text-[#A78BFA]">
+                  <Sparkles className="h-5 w-5" />
+                </div>
+                <div className="min-w-0">
+                  <div className="agy-shimmer-text text-sm font-semibold">
+                    Preparing Design Canvas...
                   </div>
-                  <p className="mt-1.5 text-[11px] leading-relaxed text-claude-textMuted">{card.desc}</p>
-                </button>
-              ))}
+                  <div className="text-xs text-claude-textMuted">
+                    Menyiapkan struktur UI &amp; komponen di kanvas...
+                  </div>
+                </div>
+              </div>
+              <div className="relative z-10 mt-4 space-y-2 rounded-xl border border-white/10 bg-[#080A12] p-3">
+                <div className="og-blueprint-bar h-3 w-1/2 rounded bg-white/15" />
+                <div className="og-blueprint-bar h-14 w-full rounded-lg border border-white/10 bg-white/[0.03]" style={{ animationDelay: '90ms' }} />
+                <div className="grid grid-cols-3 gap-2">
+                  <div className="og-blueprint-bar h-8 rounded border border-white/10 bg-white/[0.025]" style={{ animationDelay: '120ms' }} />
+                  <div className="og-blueprint-bar h-8 rounded border border-white/10 bg-white/[0.025]" style={{ animationDelay: '180ms' }} />
+                  <div className="og-blueprint-bar h-8 rounded border border-white/10 bg-white/[0.025]" style={{ animationDelay: '240ms' }} />
+                </div>
+              </div>
             </div>
+          ) : (
+            <>
+              <div className="max-w-lg text-center">
+                <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-2xl border border-claude-borderStrong bg-claude-surface text-claude-accent shadow-lg">
+                  <Sparkles className="h-6 w-6" />
+                </div>
+                <h3 className="text-base font-semibold text-claude-text">
+                  Canvas Siap Menerima Desain UI
+                </h3>
+                <p className="mt-1.5 text-xs leading-relaxed text-claude-textMuted">
+                  Minta AI membuat landing page, beberapa screen sekaligus, komponen React (`lucide-react`, `recharts`, Tailwind), atau tulis file `.html`/`.tsx` di mode Agent — semua otomatis tampil hidup di kanvas ini.
+                </p>
+              </div>
+
+              {onAskAi && (
+                <div className="mt-6 grid w-full max-w-xl grid-cols-1 gap-2.5 sm:grid-cols-2">
+                  {STARTER_DESIGN_CARDS.map((card) => (
+                    <button
+                      key={card.id}
+                      type="button"
+                      onClick={() => onAskAi(card.prompt)}
+                      className="group rounded-xl border border-claude-border bg-claude-surface/90 p-3.5 text-left transition hover:border-claude-accent/60 hover:bg-claude-surfaceHover"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-claude-text group-hover:text-claude-accent">
+                          {card.title}
+                        </span>
+                        <span className="shrink-0 rounded-full bg-claude-accentSoft px-2 py-0.5 text-[10px] font-medium text-claude-accent">
+                          {card.badge}
+                        </span>
+                      </div>
+                      <p className="mt-1.5 text-[11px] leading-relaxed text-claude-textMuted">{card.desc}</p>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </>
           )}
         </div>
       </aside>
@@ -1141,7 +1510,6 @@ export const ArtifactPanel: React.FC<ArtifactPanelProps> = ({
                 const dims = VIEWPORT_DIMENSIONS[entry.preset];
                 const isSelected = art.id === active.id;
                 const isInteractive = interactiveFrameKey === entry.key || inspectMode;
-                const srcDoc = buildArtifactHtml(art, { includeBridge: true, inspectMode });
                 return (
                   <div
                     key={entry.key}
@@ -1152,7 +1520,7 @@ export const ArtifactPanel: React.FC<ArtifactPanelProps> = ({
                       onSelectArtifact(art.id);
                     }}
                     style={{ width: `${dims.width}px` }}
-                    className="flex shrink-0 flex-col gap-3"
+                    className="og-artboard-enter flex shrink-0 flex-col gap-3"
                   >
                     {/* Floating Artboard Chrome */}
                     <div
@@ -1172,11 +1540,16 @@ export const ArtifactPanel: React.FC<ArtifactPanelProps> = ({
                             {entry.labelSuffix}
                           </span>
                         )}
-                        {art.isStreaming && (
-                          <span className="shrink-0 animate-pulse rounded-full bg-emerald-500/20 px-2.5 py-0.5 text-sm font-medium text-emerald-300">
-                            Streaming...
+                        {art.isStreaming ? (
+                          <span className="inline-flex shrink-0 items-center gap-2 rounded-full border border-[#7C5CFF]/40 bg-[#7C5CFF]/15 px-3 py-0.5 text-sm font-medium text-[#C4B5FD]">
+                            <span className="h-2 w-2 animate-pulse rounded-full bg-[#22D3EE]" />
+                            Drafting · {art.lineCount || 1}L
                           </span>
-                        )}
+                        ) : settledArtIds[art.id] ? (
+                          <span className="agy-pop inline-flex shrink-0 items-center gap-1 rounded-full border border-emerald-400/40 bg-emerald-500/15 px-2.5 py-0.5 text-sm font-medium text-emerald-300">
+                            Ready ✓
+                          </span>
+                        ) : null}
                       </div>
 
                       <div className="flex shrink-0 items-center gap-2 text-sm text-claude-textMuted">
@@ -1254,15 +1627,21 @@ export const ArtifactPanel: React.FC<ArtifactPanelProps> = ({
                         isSelected ? 'border-claude-accent' : 'border-white/15'
                       }`}
                     >
-                      <iframe
-                        ref={registerIframe(entry.key)}
-                        key={`${entry.key}-${reloadNonce}-${art.version}`}
-                        title={art.title}
-                        sandbox="allow-scripts"
-                        srcDoc={srcDoc}
-                        className={`h-full w-full border-0 bg-white ${
+                      <ArtboardPreviewSurface
+                        artifact={art}
+                        includeBridge
+                        inspectMode={inspectMode}
+                        iframeKey={`${entry.key}-${reloadNonce}-${art.version}`}
+                        iframeRef={registerIframe(entry.key)}
+                        iframeClassName={`h-full w-full border-0 bg-white ${
                           !isInteractive || isPanning || panTool || spacePressed ? 'pointer-events-none' : ''
                         }`}
+                        canvasScale={zoom}
+                        onSettledChange={(settled) =>
+                          setSettledArtIds((prev) =>
+                            Boolean(prev[art.id]) === settled ? prev : { ...prev, [art.id]: settled }
+                          )
+                        }
                       />
                       {!isInteractive && (
                         <div
@@ -1463,19 +1842,19 @@ export const ArtifactPanel: React.FC<ArtifactPanelProps> = ({
                     width: '100%',
                     maxWidth: previewFrameMaxWidth,
                   }}
-                  className={`h-full transition-all duration-200 ${
+                  className={`relative h-full transition-all duration-200 ${
                     previewWidth !== 'fluid'
                       ? 'overflow-hidden rounded-xl border border-claude-borderStrong shadow-2xl'
                       : ''
                   }`}
                 >
-                  <iframe
-                    ref={registerIframe('single-preview')}
-                    key={`${active.id}-${reloadNonce}-${active.version}`}
-                    title={active.title}
-                    sandbox="allow-scripts"
-                    srcDoc={singlePreviewSrcDoc}
-                    className="h-full w-full border-0 bg-white"
+                  <ArtboardPreviewSurface
+                    artifact={active}
+                    includeBridge
+                    inspectMode={inspectMode}
+                    iframeKey={`${active.id}-${reloadNonce}-${active.version}`}
+                    iframeRef={registerIframe('single-preview')}
+                    iframeClassName="h-full w-full border-0 bg-white"
                   />
                 </div>
               </div>

@@ -193,7 +193,7 @@ export interface SkillItem {
   description: string;
   path: string;
   enabled: boolean;
-  source?: 'opengravity' | 'opencode' | 'synced';
+  source?: 'opengravity' | 'opencode' | 'agents' | 'claude' | 'workspace' | 'synced';
   content?: string;
   files?: string[];
 }

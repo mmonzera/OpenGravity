@@ -5,6 +5,7 @@
 :root,
 html.dark {
   color-scheme: dark;
+  --ease-out-strong: cubic-bezier(0.23, 1, 0.32, 1);
   --bg-primary: 13 15 23;          /* #0D0F17 */
   --bg-sidebar: 9 11 18;           /* #090B12 */
   --bg-surface: 21 25 36;          /* #151924 */
@@ -338,7 +339,71 @@ html.light .claude-prose a {
   transform: scale(0.95);
 }
 
+/* Canvas & Split Studio live drafting micro-interactions */
+@keyframes og-artboard-in {
+  0% { opacity: 0; transform: translateY(10px) scale(0.975); }
+  100% { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+.og-artboard-enter {
+  animation: og-artboard-in 240ms var(--ease-out-strong, cubic-bezier(0.23, 1, 0.32, 1)) both;
+}
+
+@keyframes og-scan-sweep {
+  0% { transform: translateY(-100%); opacity: 0; }
+  15% { opacity: 1; }
+  85% { opacity: 1; }
+  100% { transform: translateY(650%); opacity: 0; }
+}
+
+.og-scanline {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 16%;
+  background: linear-gradient(
+    180deg,
+    transparent 0%,
+    rgba(124, 92, 255, 0.14) 55%,
+    rgba(34, 211, 238, 0.24) 92%,
+    transparent 100%
+  );
+  animation: og-scan-sweep 2.4s cubic-bezier(0.45, 0, 0.55, 1) infinite;
+  pointer-events: none;
+}
+
+@keyframes og-blueprint-breathe {
+  0%, 100% { opacity: 0.45; transform: scaleX(0.985); }
+  50% { opacity: 0.95; transform: scaleX(1); }
+}
+
+.og-blueprint-bar {
+  transform-origin: left center;
+  animation: og-blueprint-breathe 1.6s ease-in-out infinite;
+}
+
+@keyframes og-settle-flash {
+  0% { opacity: 0.95; transform: scale(0.992); }
+  100% { opacity: 0; transform: scale(1); }
+}
+
+.og-settle-ring {
+  pointer-events: none;
+  border: 2px solid rgba(34, 211, 238, 0.65);
+  box-shadow: inset 0 0 32px rgba(124, 92, 255, 0.22);
+  animation: og-settle-flash 520ms var(--ease-out-strong, cubic-bezier(0.23, 1, 0.32, 1)) forwards;
+}
+
+.og-draft-veil {
+  transition: opacity 260ms var(--ease-out-strong, cubic-bezier(0.23, 1, 0.32, 1)),
+    transform 260ms var(--ease-out-strong, cubic-bezier(0.23, 1, 0.32, 1));
+}
+
 @media (prefers-reduced-motion: reduce) {
+  .og-scanline {
+    display: none !important;
+  }
   *, *::before, *::after {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;

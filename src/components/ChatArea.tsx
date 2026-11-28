@@ -75,6 +75,7 @@ export type SlashActionName =
   | 'canvas';
 
 interface ChatAreaProps {
+  conversationKey?: string;
   threadMessages: ChatMessage[];
   allMessages: ChatMessage[];
   conversationArtifacts?: ArtifactItem[];
@@ -298,6 +299,12 @@ const ComposerBox: React.FC<ComposerBoxProps> = ({
   const speechRecRef = useRef<any>(null);
   const audioChunksRef = useRef<Blob[]>([]);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(() => {
+    if (isStreaming) {
+      setShowModelMenu(false);
+    }
+  }, [isStreaming]);
 
   const toggleVoiceDictation = async () => {
     if (isRecording) {
@@ -950,9 +957,17 @@ const ComposerBox: React.FC<ComposerBoxProps> = ({
           <div className="relative">
             <button
               type="button"
-              onClick={() => setShowModelMenu((v) => !v)}
+              disabled={isStreaming}
+              onClick={() => {
+                if (!isStreaming) setShowModelMenu((v) => !v);
+              }}
               aria-label="Select model"
-              className="flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium text-claude-textSecondary transition hover:bg-claude-surfaceHover hover:text-claude-text"
+              title={
+                isStreaming
+                  ? 'Model dikunci selama proses berjalan di sesi ini'
+                  : 'Select model'
+              }
+              className="flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium text-claude-textSecondary transition hover:bg-claude-surfaceHover hover:text-claude-text disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent disabled:hover:text-claude-textSecondary"
             >
               <span className="max-w-[155px] truncate">{currentModelObj.label}</span>
               <ChevronDown className="h-3.5 w-3.5 shrink-0 text-claude-textMuted" />
@@ -1067,6 +1082,7 @@ const ComposerBox: React.FC<ComposerBoxProps> = ({
 };
 
 export const ChatArea: React.FC<ChatAreaProps> = ({
+  conversationKey = '__new__',
   threadMessages,
   allMessages,
   conversationArtifacts,
@@ -1133,6 +1149,24 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   const userScrolledUpRef = useRef(false);
   const programmaticScrollUntilRef = useRef(0);
   const lastScrollTopRef = useRef(0);
+  const draftsMapRef = useRef<Map<string, { input: string; attachments: AttachmentItem[] }>>(new Map());
+  const prevConvKeyRef = useRef<string>(conversationKey);
+  const latestDraftRef = useRef<{ input: string; attachments: AttachmentItem[] }>({
+    input: '',
+    attachments: [],
+  });
+  latestDraftRef.current = { input, attachments };
+
+  useEffect(() => {
+    const prevKey = prevConvKeyRef.current;
+    if (prevKey !== conversationKey) {
+      draftsMapRef.current.set(prevKey, latestDraftRef.current);
+      const saved = draftsMapRef.current.get(conversationKey);
+      setInput(saved?.input || '');
+      setAttachments(saved?.attachments || []);
+      prevConvKeyRef.current = conversationKey;
+    }
+  }, [conversationKey]);
 
   useEffect(() => {
     if (draftAppendText) {
@@ -1256,7 +1290,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   }, [threadMessages, conversationArtifacts]);
 
   const lastArtifactSignature = parsedMessages.allArtifacts
-    .map((a) => `${a.id}:v${a.version}:${a.content.length}`)
+    .map((a) => `${a.id}:v${a.version}:${a.content.length}:${a.isStreaming ? 1 : 0}`)
     .join('|');
 
   useEffect(() => {
@@ -1281,6 +1315,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     onSendMessage(input.trim(), attachments);
     setInput('');
     setAttachments([]);
+    draftsMapRef.current.delete(conversationKey);
     window.requestAnimationFrame(() => scrollToBottom(false));
   };
 
@@ -1689,11 +1724,14 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
             const msgStreamingArtTitle =
               artifacts.find((a) => a.isStreaming)?.title || null;
             const showTasks = isLatestAssistant && activeTasks && activeTasks.length > 0;
+            const visibleToolCalls = (msg.toolCalls || []).filter(
+              (tc) => !/^<?antartifact\b/i.test(String(tc.name || '').trim())
+            );
             const hasTrace = Boolean(
               msg.isStreaming ||
                 showTasks ||
                 msg.thinking ||
-                (msg.toolCalls && msg.toolCalls.length > 0)
+                visibleToolCalls.length > 0
             );
 
             return (
@@ -1723,9 +1761,9 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                       />
                     )}
 
-                    {msg.toolCalls && msg.toolCalls.length > 0 && (
+                    {visibleToolCalls.length > 0 && (
                       <AgentActivityGroup
-                        toolCalls={msg.toolCalls}
+                        toolCalls={visibleToolCalls}
                         isStreaming={Boolean(msg.isStreaming)}
                         onDecision={onToolDecision}
                       />

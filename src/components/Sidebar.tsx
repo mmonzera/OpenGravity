@@ -502,6 +502,8 @@ const ConversationRow: React.FC<{
     );
   }
 
+  const convStreaming = Boolean(conv.messages?.some((m) => m.isStreaming));
+
   return (
     <div
       onClick={onSelect}
@@ -511,6 +513,12 @@ const ConversationRow: React.FC<{
           : 'text-claude-textSecondary hover:bg-claude-surfaceHover hover:text-claude-text'
       }`}
     >
+      {convStreaming && (
+        <span
+          className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-claude-accent shadow-[0_0_8px_rgba(124,92,255,0.85)]"
+          title="Generating in background..."
+        />
+      )}
       <span className="min-w-0 flex-1 truncate">{conv.title || 'Untitled Chat'}</span>
       <button
         type="button"

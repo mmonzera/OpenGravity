@@ -154,33 +154,35 @@ export const ProjectsModal: React.FC<ProjectsModalProps> = ({
 
           {selected ? (
             <div className="flex-1 space-y-4 overflow-y-auto p-5">
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div className="grid grid-cols-1 items-start gap-4 sm:grid-cols-2">
                 <div>
-                  <label className="mb-1 block text-xs font-medium text-claude-textSecondary">
+                  <label className="mb-1.5 block truncate text-xs font-medium text-claude-textSecondary">
                     Project Name
                   </label>
                   <input
                     type="text"
                     value={selected.name}
                     onChange={(e) => updateSelected({ name: e.target.value })}
-                    className="w-full rounded-xl border border-claude-border bg-claude-input px-3 py-2 text-sm text-claude-text focus:border-claude-accent focus:outline-none"
+                    className="h-10 w-full rounded-xl border border-claude-border bg-claude-input px-3 text-sm text-claude-text focus:border-claude-accent focus:outline-none"
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-xs font-medium text-claude-textSecondary">
-                    Local Workspace Folder (for Harness & OpenCode)
+                  <label className="mb-1.5 block truncate text-xs font-medium text-claude-textSecondary">
+                    Local Workspace
                   </label>
                   <div className="flex gap-2">
                     <input
                       type="text"
                       value={selected.workspacePath}
                       onChange={(e) => updateSelected({ workspacePath: e.target.value })}
-                      className="flex-1 rounded-xl border border-claude-border bg-claude-input px-3 py-2 font-mono text-xs text-claude-text focus:border-claude-accent focus:outline-none"
+                      placeholder="Select workspace folder..."
+                      className="h-10 min-w-0 flex-1 rounded-xl border border-claude-border bg-claude-input px-3 font-mono text-xs text-claude-text focus:border-claude-accent focus:outline-none"
                     />
                     <button
                       type="button"
                       onClick={handlePickFolder}
-                      className="rounded-xl border border-claude-border bg-claude-surface px-3 py-2 text-xs text-claude-text hover:bg-claude-surfaceHover"
+                      title="Browse workspace folder"
+                      className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-claude-border bg-claude-surface text-claude-textSecondary transition hover:bg-claude-surfaceHover hover:text-claude-text"
                     >
                       <FolderOpen className="h-4 w-4" />
                     </button>

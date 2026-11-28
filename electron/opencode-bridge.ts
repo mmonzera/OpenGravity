@@ -400,7 +400,25 @@ export class OpenCodeBridge {
     const extraModels = [
       { id: 'anthropic/claude-sonnet-4-5', label: 'Claude Sonnet 4.5 (Direct API)', provider: 'anthropic', supportsThinking: true, supportsVision: true, contextWindow: 200000 },
       { id: 'openai/gpt-4.1', label: 'GPT-4.1 (Direct API)', provider: 'openai', supportsVision: true, contextWindow: 128000 },
-      { id: 'gemini/gemini-2.5-pro', label: 'Gemini 2.5 Pro (Direct API)', provider: 'gemini', supportsThinking: true, supportsVision: true, contextWindow: 200000 },
+      {
+        id: 'gemini/gemini-2.5-flash-image',
+        label: 'Gemini 2.5 Flash Image · Nano Banana (Google API)',
+        provider: 'gemini',
+        supportsThinking: false,
+        supportsVision: true,
+        contextWindow: 128000,
+        description: 'Google Gemini API • Generate gambar & tempel otomatis ke Stitch Canvas',
+      },
+      {
+        id: 'gemini/gemini-2.5-flash',
+        label: 'Gemini 2.5 Flash (Google API)',
+        provider: 'gemini',
+        supportsThinking: true,
+        supportsVision: true,
+        contextWindow: 200000,
+        description: 'Google Gemini API • Coding cepat + tool generate_image',
+      },
+      { id: 'gemini/gemini-2.5-pro', label: 'Gemini 2.5 Pro (Google API)', provider: 'gemini', supportsThinking: true, supportsVision: true, contextWindow: 200000 },
       { id: 'openrouter/anthropic/claude-sonnet-4.5', label: 'OpenRouter: Claude Sonnet 4.5', provider: 'openrouter', supportsThinking: true, contextWindow: 200000 },
       { id: 'ollama/qwen2.5-coder:14b', label: 'Ollama: Qwen 2.5 Coder 14B', provider: 'ollama', contextWindow: 64000 },
     ];
@@ -482,7 +500,8 @@ export class OpenCodeBridge {
         ? this.memoryService.retrieve(lastUserMsg?.content || '', payload.projectId, 8, 600)
         : [];
 
-    const skills = this.skillRegistry.listSkills(settings?.disabledSkills || []);
+    const workspacePaths = project?.workspacePath ? [project.workspacePath] : [];
+    const skills = this.skillRegistry.listSkills(settings?.disabledSkills || [], workspacePaths);
     const mcpTools = payload.agentMode !== 'chat' ? this.mcpHost.getAllConnectedTools() : [];
 
     return this.promptComposer.composeSystemPrompt({
@@ -597,12 +616,12 @@ export class OpenCodeBridge {
 
     if (!payload.opencodeSessionId) {
       const sysPrompt = this.buildSystemPrompt(payload);
-      // Include up to 24 messages (capped at ~24k chars) instead of only 6
+      // Include up to 24 messages (capped at ~65k chars so full <antArtifact> designs survive model switches)
       const historySlice = payload.messages.slice(0, -1).slice(-24);
       let histText = '';
       for (let i = historySlice.length - 1; i >= 0; i--) {
         const entry = `${historySlice[i].role.toUpperCase()}: ${historySlice[i].content}`;
-        if (histText.length + entry.length > 24000) break;
+        if (histText.length + entry.length > 65000) break;
         histText = entry + (histText ? '\n\n' + histText : '');
       }
       const earlierUsersWithImgs = historySlice
@@ -682,6 +701,7 @@ export class OpenCodeBridge {
       let stderr = '';
       let emittedText = false;
       const seenTools = new Map<string, any>();
+      const rescuedArtifactCalls = new Set<string>();
 
       const processLine = (rawLine: string) => {
         const line = rawLine.trim();
@@ -725,8 +745,34 @@ export class OpenCodeBridge {
             }
           } else if (evType === 'tool_use' || part?.type === 'tool' || part?.tool) {
             const callId = part?.callID || part?.id || `oc-tool-${Date.now()}`;
-            const toolName = part?.tool || part?.name || 'opencode_tool';
+            const toolName = String(part?.tool || part?.name || 'opencode_tool');
             const state = part?.state || {};
+
+            // Rescue malformed XML <antArtifact ...> accidentally routed as a tool call (e.g., GLM native XML parser)
+            const trimmedToolName = toolName.trim();
+            if (/^<?antartifact\b/i.test(trimmedToolName)) {
+              if (
+                (state?.status === 'completed' || state?.status === 'error') &&
+                !rescuedArtifactCalls.has(callId)
+              ) {
+                rescuedArtifactCalls.add(callId);
+                let tagBlock = trimmedToolName.startsWith('<')
+                  ? trimmedToolName
+                  : `<${trimmedToolName}`;
+                if (!/<\/antArtifact>\s*$/i.test(tagBlock)) {
+                  tagBlock += '\n</antArtifact>';
+                }
+                emittedText = true;
+                emit({
+                  conversationId: payload.conversationId,
+                  messageId: payload.messageId,
+                  type: 'text-delta',
+                  delta: `\n\n${tagBlock}\n\n`,
+                });
+              }
+              return;
+            }
+
             const statusMap: Record<string, string> = {
               pending: 'running',
               running: 'running',
@@ -852,6 +898,185 @@ export class OpenCodeBridge {
     });
   }
 
+  private async generateImageWithGoogleGemini(opts: {
+    prompt: string;
+    filename?: string;
+    aspectRatio?: string;
+    preferredModel?: string;
+    workspaceDir?: string;
+    signal?: AbortSignal;
+  }): Promise<{
+    assetUrl: string;
+    assetPath: string;
+    workspaceCopyPath?: string;
+    mimeType: string;
+    modelUsed: string;
+    noteText?: string;
+  }> {
+    const settings = this.storage.getSettings();
+    const apiKey =
+      settings?.providers?.gemini?.apiKey?.trim() ||
+      process.env.GEMINI_API_KEY?.trim() ||
+      process.env.GOOGLE_API_KEY?.trim() ||
+      '';
+    if (!apiKey) {
+      throw new Error(
+        'Google Gemini API Key belum diisi. Buka Settings > Providers > Google Gemini lalu masukkan API Key dari Google AI Studio.'
+      );
+    }
+
+    const cleanPrompt = String(opts.prompt || '').trim();
+    if (!cleanPrompt) {
+      throw new Error('Image generation prompt cannot be empty.');
+    }
+
+    const aspectHint = opts.aspectRatio ? ` (${opts.aspectRatio} aspect ratio)` : '';
+    const candidates = Array.from(
+      new Set(
+        [
+          opts.preferredModel,
+          'gemini-2.5-flash-image',
+          'gemini-2.0-flash-exp-image-generation',
+        ].filter((x): x is string => Boolean(x && x.trim()))
+      )
+    );
+
+    let lastErr = '';
+    let imgBase64 = '';
+    let mimeType = 'image/png';
+    let modelUsed = candidates[0] || 'gemini-2.5-flash-image';
+    let noteText = '';
+
+    for (const cand of candidates) {
+      try {
+        const res = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cand)}:generateContent?key=${encodeURIComponent(apiKey)}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              contents: [
+                {
+                  parts: [
+                    {
+                      text: `Generate a clean, high-resolution visual image${aspectHint}: ${cleanPrompt}`,
+                    },
+                  ],
+                },
+              ],
+              generationConfig: {
+                responseModalities: ['TEXT', 'IMAGE'],
+              },
+            }),
+            signal: opts.signal,
+          }
+        );
+
+        if (!res.ok) {
+          const errTxt = await res.text();
+          lastErr = `Gemini Image API (${cand} • HTTP ${res.status}): ${errTxt.slice(0, 320)}`;
+          continue;
+        }
+
+        const json: any = await res.json();
+        const parts: any[] = json?.candidates?.[0]?.content?.parts || [];
+        const imgPart = parts.find((p) => p?.inlineData?.data || p?.inline_data?.data);
+        const textParts = parts
+          .filter((p) => typeof p?.text === 'string' && p.text.trim())
+          .map((p) => p.text.trim());
+        if (textParts.length > 0) noteText = textParts.join('\n');
+
+        const inline = imgPart?.inlineData || imgPart?.inline_data;
+        if (inline?.data) {
+          imgBase64 = String(inline.data);
+          mimeType = String(inline.mimeType || inline.mime_type || 'image/png');
+          modelUsed = cand;
+          break;
+        }
+        lastErr = `Gemini Image API (${cand}) returned no image data.`;
+      } catch (e: any) {
+        if (opts.signal?.aborted) throw e;
+        lastErr = e?.message || String(e);
+      }
+    }
+
+    if (!imgBase64) {
+      try {
+        const res = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/imagen-3.0-generate-002:predict?key=${encodeURIComponent(apiKey)}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              instances: [{ prompt: cleanPrompt }],
+              parameters: {
+                sampleCount: 1,
+                aspectRatio: opts.aspectRatio || '16:9',
+              },
+            }),
+            signal: opts.signal,
+          }
+        );
+        if (res.ok) {
+          const json: any = await res.json();
+          const pred = json?.predictions?.[0];
+          if (pred?.bytesBase64Encoded) {
+            imgBase64 = String(pred.bytesBase64Encoded);
+            mimeType = String(pred.mimeType || 'image/png');
+            modelUsed = 'imagen-3.0-generate-002';
+          }
+        } else {
+          const errTxt = await res.text();
+          lastErr = lastErr || `Imagen API (HTTP ${res.status}): ${errTxt.slice(0, 320)}`;
+        }
+      } catch (e: any) {
+        if (opts.signal?.aborted) throw e;
+        lastErr = lastErr || e?.message || String(e);
+      }
+    }
+
+    if (!imgBase64) {
+      throw new Error(lastErr || 'Failed to generate image via Google Gemini API.');
+    }
+
+    const ext = mimeType.includes('jpeg') || mimeType.includes('jpg')
+      ? 'jpg'
+      : mimeType.includes('webp')
+      ? 'webp'
+      : 'png';
+    const rawSlug = (opts.filename || cleanPrompt.slice(0, 36) || 'generated-image')
+      .replace(/\.[^.]+$/, '')
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]+/g, '-')
+      .replace(/^-+|-+$/g, '');
+    const savedName = `${Date.now()}-${rawSlug || 'image'}.${ext}`;
+
+    const assetsDir = path.join(os.homedir(), '.opengravity', 'assets');
+    fs.mkdirSync(assetsDir, { recursive: true });
+    const assetPath = path.join(assetsDir, savedName);
+    const imgBuf = Buffer.from(imgBase64, 'base64');
+    fs.writeFileSync(assetPath, imgBuf);
+
+    let workspaceCopyPath: string | undefined;
+    if (opts.workspaceDir && fs.existsSync(opts.workspaceDir)) {
+      try {
+        const wsAssetsDir = path.join(opts.workspaceDir, 'assets');
+        fs.mkdirSync(wsAssetsDir, { recursive: true });
+        workspaceCopyPath = path.join(wsAssetsDir, savedName);
+        fs.writeFileSync(workspaceCopyPath, imgBuf);
+      } catch {}
+    }
+
+    return {
+      assetUrl: `opengravity-asset://generated/${savedName}`,
+      assetPath,
+      workspaceCopyPath,
+      mimeType,
+      modelUsed,
+      noteText,
+    };
+  }
+
   private async runViaDirectApiWithHarness(
     payload: SendMessagePayload,
     workspaceDir: string,
@@ -867,7 +1092,11 @@ export class OpenCodeBridge {
       throw new Error(`Provider "${providerId}" is not configured.`);
     }
 
-    const apiKey = providerCfg.apiKey || '';
+    const apiKey =
+      providerCfg.apiKey ||
+      (providerId === 'gemini'
+        ? process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || ''
+        : '');
     if (!apiKey && providerId !== 'ollama') {
       throw new Error(
         `API Key untuk provider "${providerCfg.name}" belum diisi. Buka Settings > Providers atau gunakan OpenCode Go CLI.`
@@ -879,6 +1108,126 @@ export class OpenCodeBridge {
     const mcpTools = payload.agentMode !== 'chat' ? this.mcpHost.getAllConnectedTools() : [];
     const useLazyMcpRouter = mcpTools.length > 40;
     const thinkingLevel: ThinkingLevel = payload.thinking ?? settings?.defaultThinking ?? 'med';
+
+    // Seamless mode when user selects a dedicated Gemini Image model (e.g. gemini/gemini-2.5-flash-image):
+    // generate the image via Google Gemini native REST API, then either integrate it into the existing
+    // <antArtifact> UI page with gemini-2.5-flash or present it inside Stitch Canvas.
+    if (providerId === 'gemini' && modelName.includes('image')) {
+      const lastUser = [...payload.messages].reverse().find((m) => m.role === 'user');
+      const userReq = String(lastUser?.content || 'Modern editorial hero visual').trim();
+      const prevArtifactMsg = [...payload.messages]
+        .slice(0, -1)
+        .reverse()
+        .find((m) => /<antArtifact\b/i.test(m.content || ''));
+      const artifactTitleMatch = prevArtifactMsg?.content?.match(/title=["']([^"']+)["']/i);
+      const imagePrompt = artifactTitleMatch
+        ? `${userReq}. Style cohesive with web UI design titled "${artifactTitleMatch[1]}".`
+        : userReq;
+
+      const genCallId = `gemini-img-${Date.now()}`;
+      emit({
+        conversationId: payload.conversationId,
+        messageId: payload.messageId,
+        type: 'tool-call-start',
+        toolCall: {
+          id: genCallId,
+          name: 'generate_image',
+          source: 'harness',
+          args: { prompt: imagePrompt, model: modelName, aspectRatio: '16:9' },
+          status: 'running',
+          startedAt: Date.now(),
+        },
+      });
+
+      const gen = await this.generateImageWithGoogleGemini({
+        prompt: imagePrompt,
+        aspectRatio: '16:9',
+        preferredModel: modelName,
+        workspaceDir,
+        signal,
+      });
+
+      emit({
+        conversationId: payload.conversationId,
+        messageId: payload.messageId,
+        type: 'tool-call-update',
+        toolCall: {
+          id: genCallId,
+          name: 'generate_image',
+          source: 'harness',
+          args: { prompt: imagePrompt, model: modelName, aspectRatio: '16:9' },
+          status: 'completed',
+          output: `Generated via ${gen.modelUsed}\nAsset URL: ${gen.assetUrl}\nSaved: ${gen.assetPath}`,
+          startedAt: Date.now(),
+          finishedAt: Date.now(),
+        },
+      });
+
+      const wantsEmbedInExistingUi = Boolean(
+        prevArtifactMsg ||
+          /\b(landing\s*page|halaman|design|ui|tempel|pasang|embed|page|website)\b/i.test(userReq)
+      );
+
+      if (wantsEmbedInExistingUi && prevArtifactMsg) {
+        const embedMsgs: any[] = [
+          { role: 'system', content: systemPrompt },
+          ...payload.messages.slice(-8).map((m) => ({
+            role: m.role,
+            content: m.content,
+          })),
+          {
+            role: 'user',
+            content: `An image has just been generated via Google Gemini (${gen.modelUsed}) at URL: ${gen.assetUrl}\nNow update the previous <antArtifact> (reusing its exact \`identifier\` attribute so Stitch Canvas versions it cleanly in place) to integrate \`<img src="${gen.assetUrl}" ... />\` (or CSS background-image) seamlessly into the design per my request: "${userReq}". Emit the complete updated <antArtifact> block.`,
+          },
+        ];
+        await this.callOpenAiCompatStream(
+          'gemini',
+          providerCfg.baseUrl,
+          apiKey,
+          'gemini-2.5-flash',
+          embedMsgs,
+          undefined,
+          thinkingLevel,
+          signal,
+          payload,
+          emit
+        );
+      } else {
+        const escPrompt = userReq.replace(/</g, '&lt;').replace(/>/g, '&gt;').slice(0, 140);
+        const markdownAndArtifact = [
+          `Gambar berhasil digenerate dengan Google Gemini (\`${gen.modelUsed}\`):`,
+          ``,
+          `![Generated Image](${gen.assetUrl})`,
+          ``,
+          `- **Asset URL (siap tempel ke HTML/React):** \`${gen.assetUrl}\``,
+          `- **File:** \`${gen.assetPath}\``,
+          ``,
+          `<antArtifact identifier="gemini-generated-visual" type="text/html" title="Generated Visual Asset" viewport="desktop">`,
+          `<!doctype html>`,
+          `<html lang="en">`,
+          `<head>`,
+          `<meta charset="utf-8" />`,
+          `<meta name="viewport" content="width=device-width, initial-scale=1.0" />`,
+          `<style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0D0F17;color:#E8ECF5;font-family:Inter,system-ui,sans-serif;padding:24px;box-sizing:border-box}.card{max-width:1040px;width:100%;border-radius:18px;overflow:hidden;border:1px solid rgba(255,255,255,0.12);background:#151824;box-shadow:0 24px 64px rgba(0,0,0,0.5)}img{display:block;width:100%;max-height:660px;object-fit:cover}.cap{padding:14px 18px;font-size:13px;color:#9CA3AF;display:flex;justify-content:space-between;gap:12px}</style>`,
+          `</head>`,
+          `<body>`,
+          `  <div class="card">`,
+          `    <img src="${gen.assetUrl}" alt="${escPrompt}" />`,
+          `    <div class="cap"><span>${escPrompt}</span><span>${gen.modelUsed}</span></div>`,
+          `  </div>`,
+          `</body>`,
+          `</html>`,
+          `</antArtifact>`,
+        ].join('\n');
+        emit({
+          conversationId: payload.conversationId,
+          messageId: payload.messageId,
+          type: 'text-delta',
+          delta: markdownAndArtifact,
+        });
+      }
+      return;
+    }
 
     // Filter harness tools (include web_search/web_fetch if webEnabled or researchMode or harness active)
     const activeHarnessTools = HARNESS_TOOL_DEFINITIONS.filter((t) => {
@@ -935,16 +1284,25 @@ export class OpenCodeBridge {
             }))
         : [];
 
-    const includeTools = payload.agentMode !== 'chat' || effectiveWebEnabled;
+    const includeTools =
+      payload.agentMode !== 'chat' ||
+      effectiveWebEnabled ||
+      providerId === 'gemini' ||
+      providerId === 'openai' ||
+      providerId === 'anthropic' ||
+      providerId === 'openrouter';
     const harnessDefsToSend =
-      payload.agentMode === 'chat' && effectiveWebEnabled
+      payload.agentMode === 'chat'
         ? activeHarnessTools.filter(
             (t) =>
-              t.name === 'web_search' ||
-              t.name === 'web_fetch' ||
-              t.name === 'load_skill' ||
-              t.name === 'manage_tasks' ||
-              t.name === 'delegate_subagent'
+              t.name === 'generate_image' ||
+              t.name === 'render_canvas' ||
+              (effectiveWebEnabled &&
+                (t.name === 'web_search' ||
+                  t.name === 'web_fetch' ||
+                  t.name === 'load_skill' ||
+                  t.name === 'manage_tasks' ||
+                  t.name === 'delegate_subagent'))
           )
         : activeHarnessTools;
 
@@ -1190,9 +1548,11 @@ export class OpenCodeBridge {
             resultOutput = e?.message || String(e);
           }
         } else if (call.name === 'load_skill') {
+          const workspacePaths = workspaceDir ? [workspaceDir] : project?.workspacePath ? [project.workspacePath] : [];
           const loaded = this.skillRegistry.loadSkill(
             String(parsedArgs.name || ''),
-            settings?.disabledSkills || []
+            settings?.disabledSkills || [],
+            workspacePaths
           );
           ok = loaded.found && loaded.enabled;
           resultOutput = loaded.content;
@@ -1308,6 +1668,28 @@ export class OpenCodeBridge {
             if (bRes.imageDataUrl) {
               resultImage = bRes.imageDataUrl;
             }
+          }
+        } else if (call.name === 'generate_image') {
+          try {
+            const gen = await this.generateImageWithGoogleGemini({
+              prompt: String(parsedArgs.prompt || ''),
+              filename: parsedArgs.filename ? String(parsedArgs.filename) : undefined,
+              aspectRatio: parsedArgs.aspectRatio ? String(parsedArgs.aspectRatio) : undefined,
+              workspaceDir,
+              signal,
+            });
+            resultOutput = [
+              `Image generated successfully via Google Gemini (${gen.modelUsed}).`,
+              `Canvas Asset URL: ${gen.assetUrl}`,
+              `Saved Asset Path: ${gen.assetPath}`,
+              gen.workspaceCopyPath ? `Workspace Asset Copy: ${gen.workspaceCopyPath}` : '',
+              `Embed directly inside <antArtifact> HTML/React using <img src="${gen.assetUrl}" ... /> (do NOT paste base64 data).`,
+            ]
+              .filter(Boolean)
+              .join('\n');
+          } catch (e: any) {
+            ok = false;
+            resultOutput = e?.message || String(e);
           }
         } else if (call.name === 'web_search') {
           try {

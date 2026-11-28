@@ -1,6 +1,7 @@
-import { app, BrowserWindow, globalShortcut, ipcMain, dialog, screen, Menu, Tray, nativeImage, Notification, shell } from 'electron';
+import { app, BrowserWindow, globalShortcut, ipcMain, dialog, screen, Menu, Tray, nativeImage, Notification, shell, protocol } from 'electron';
 import * as path from 'path';
 import * as fs from 'fs';
+import * as os from 'os';
 import { StorageManager } from './storage';
 import { HarnessEngine } from './harness-engine';
 import { McpHost } from './mcp-host';
@@ -42,6 +43,75 @@ const isSmokeTest = process.argv.includes('--smoke-test');
 
 if (process.platform === 'win32') {
   app.setAppUserModelId('com.mmonzera.opengravity');
+}
+
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme: 'opengravity-asset',
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+      corsEnabled: true,
+      bypassCSP: true,
+    },
+  },
+]);
+
+function getAssetMimeType(filePath: string): string {
+  const ext = path.extname(filePath).toLowerCase();
+  if (ext === '.jpg' || ext === '.jpeg') return 'image/jpeg';
+  if (ext === '.webp') return 'image/webp';
+  if (ext === '.gif') return 'image/gif';
+  if (ext === '.svg') return 'image/svg+xml';
+  if (ext === '.ico') return 'image/x-icon';
+  return 'image/png';
+}
+
+function isInsideRoot(target: string, root: string): boolean {
+  const resolvedTarget = path.resolve(target);
+  const resolvedRoot = path.resolve(root);
+  if (process.platform === 'win32') {
+    return resolvedTarget.toLowerCase().startsWith(resolvedRoot.toLowerCase() + path.sep);
+  }
+  return resolvedTarget.startsWith(resolvedRoot + path.sep);
+}
+
+function resolveOpenGravityAssetPath(rawUrl: string): { filePath: string; mimeType: string } | null {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'opengravity-asset:') return null;
+    const rel = decodeURIComponent(parsed.pathname || '').replace(/^\/+/, '');
+    if (!rel || rel.includes('..')) return null;
+
+    if (parsed.hostname === 'generated') {
+      const baseDir = path.resolve(os.homedir(), '.opengravity', 'assets');
+      const target = path.resolve(baseDir, rel);
+      if (!isInsideRoot(target, baseDir) || !fs.existsSync(target) || fs.statSync(target).isDirectory()) {
+        return null;
+      }
+      return { filePath: target, mimeType: getAssetMimeType(target) };
+    }
+
+    if (parsed.hostname === 'workspace') {
+      const roots: string[] = [];
+      try {
+        const projects = storage?.getAllState()?.projects || [];
+        for (const p of projects) {
+          if (p?.workspacePath) roots.push(String(p.workspacePath));
+        }
+      } catch {}
+      roots.push(path.join(os.homedir(), '.opengravity', 'workspace'));
+      for (const r of roots) {
+        const baseDir = path.resolve(r);
+        const target = path.resolve(baseDir, rel);
+        if (isInsideRoot(target, baseDir) && fs.existsSync(target) && !fs.statSync(target).isDirectory()) {
+          return { filePath: target, mimeType: getAssetMimeType(target) };
+        }
+      }
+    }
+  } catch {}
+  return null;
 }
 
 function loadAppWindow(win: BrowserWindow, hash = '') {
@@ -501,9 +571,24 @@ function registerIpcHandlers() {
     bridge.extractMemories(transcript, model)
   );
 
-  // Skills Registry (synced with ~/.config/opencode/skills)
+  // Skills Registry (synced with ~/.config/opencode/skills & global agent skill roots)
+  const getKnownWorkspacePaths = (): string[] => {
+    try {
+      const projects = storage?.getAllState()?.projects || [];
+      return Array.from(
+        new Set(
+          projects
+            .map((p: any) => String(p?.workspacePath || '').trim())
+            .filter(Boolean)
+        )
+      );
+    } catch {
+      return [];
+    }
+  };
+
   ipcMain.handle('skills:list', () =>
-    skillRegistry.listSkills(storage.getSettings()?.disabledSkills || [])
+    skillRegistry.listSkills(storage.getSettings()?.disabledSkills || [], getKnownWorkspacePaths())
   );
   ipcMain.handle('skills:templates', () => skillRegistry.getStarterTemplates());
   ipcMain.handle('skills:toggle', (_, { name, enabled }) => {
@@ -513,19 +598,19 @@ function registerIpcHandlers() {
       : Array.from(new Set([...current, name]));
     storage.updateSettings({ disabledSkills: next });
     skillRegistry.syncWithOpencodeCli(next);
-    return skillRegistry.listSkills(next);
+    return skillRegistry.listSkills(next, getKnownWorkspacePaths());
   });
   ipcMain.handle('skills:save', (_, payload) => {
     const disabled = storage.getSettings()?.disabledSkills || [];
     skillRegistry.saveSkill(payload, disabled);
-    return skillRegistry.listSkills(disabled);
+    return skillRegistry.listSkills(disabled, getKnownWorkspacePaths());
   });
   ipcMain.handle('skills:delete', (_, name: string) => {
-    skillRegistry.deleteSkill(name);
-    return skillRegistry.listSkills(storage.getSettings()?.disabledSkills || []);
+    skillRegistry.deleteSkill(name, getKnownWorkspacePaths());
+    return skillRegistry.listSkills(storage.getSettings()?.disabledSkills || [], getKnownWorkspacePaths());
   });
   ipcMain.handle('skills:load', (_, name: string) =>
-    skillRegistry.loadSkill(name, storage.getSettings()?.disabledSkills || [])
+    skillRegistry.loadSkill(name, storage.getSettings()?.disabledSkills || [], getKnownWorkspacePaths())
   );
   ipcMain.handle('skills:generate', (_, { description, model }) =>
     bridge.generateSkillFromDescription(description, model)
@@ -639,7 +724,17 @@ function registerIpcHandlers() {
       filters: [{ name: 'HTML App', extensions: ['html'] }],
     });
     if (res.canceled || !res.filePath) return null;
-    fs.writeFileSync(res.filePath, html, 'utf-8');
+    const inlinedHtml = String(html || '').replace(/opengravity-asset:\/\/[^\s"'<>)]+/gi, (match) => {
+      const resolved = resolveOpenGravityAssetPath(match);
+      if (!resolved) return match;
+      try {
+        const b64 = fs.readFileSync(resolved.filePath).toString('base64');
+        return `data:${resolved.mimeType};base64,${b64}`;
+      } catch {
+        return match;
+      }
+    });
+    fs.writeFileSync(res.filePath, inlinedHtml, 'utf-8');
     return res.filePath;
   });
   ipcMain.handle(
@@ -735,6 +830,22 @@ function registerGlobalShortcut(shortcut: string) {
 app.whenReady().then(async () => {
   fixPlatformPath();
   storage = new StorageManager();
+  protocol.handle('opengravity-asset', async (request) => {
+    const resolved = resolveOpenGravityAssetPath(request.url);
+    if (!resolved) {
+      return new Response('Asset not found', { status: 404 });
+    }
+    const buf = fs.readFileSync(resolved.filePath);
+    return new Response(buf, {
+      status: 200,
+      headers: {
+        'Content-Type': resolved.mimeType,
+        'Access-Control-Allow-Origin': '*',
+        'Cross-Origin-Resource-Policy': 'cross-origin',
+        'Cache-Control': 'public, max-age=31536000',
+      },
+    });
+  });
   harness = new HarnessEngine();
   mcpHost = new McpHost();
   mcpHost.loadConfigs();
@@ -769,7 +880,14 @@ app.whenReady().then(async () => {
     const models = await bridge.listModels();
     const servers = mcpHost.listServers();
     const styles = storage.listStyles();
-    const skills = skillRegistry.listSkills(storage.getSettings()?.disabledSkills || []);
+    const projectWorkspaces = Array.from(
+      new Set(
+        (storage.getAllState().projects || [])
+          .map((p: any) => String(p?.workspacePath || '').trim())
+          .filter(Boolean)
+      )
+    );
+    const skills = skillRegistry.listSkills(storage.getSettings()?.disabledSkills || [], projectWorkspaces);
     const scheduledTasks = scheduler.listTasks();
     const usageSummary = storage.getUsageSummary();
     console.log(

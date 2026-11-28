@@ -45,17 +45,44 @@ export const SkillsModal: React.FC<SkillsModalProps> = ({
   const [draftBody, setDraftBody] = useState('');
   const [aiPrompt, setAiPrompt] = useState('');
   const [busy, setBusy] = useState(false);
+  const [rescanning, setRescanning] = useState(false);
   const [notice, setNotice] = useState('');
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     window.openGravity.skillsTemplates().then((list) => setTemplates(list || []));
+    Promise.resolve(onRefresh()).catch(() => {});
+    const onFocus = () => {
+      Promise.resolve(onRefresh()).catch(() => {});
+    };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
+    window.addEventListener('focus', onFocus);
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
+    return () => {
+      window.removeEventListener('focus', onFocus);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [onClose, onRefresh]);
+
+  useEffect(() => {
+    if (!selectedName && skills.length > 0 && !draftName.trim()) {
+      setIsCreating(false);
+      setSelectedName(skills[0].name);
+    }
+  }, [skills, selectedName, draftName]);
+
+  const handleManualRescan = async () => {
+    setRescanning(true);
+    setNotice('');
+    try {
+      await Promise.resolve(onRefresh());
+      setNotice('Rescanned global & workspace skills');
+    } finally {
+      window.setTimeout(() => setRescanning(false), 300);
+    }
+  };
 
   const selectedSkill = useMemo(
     () => skills.find((s) => s.name === selectedName),
@@ -218,10 +245,16 @@ export const SkillsModal: React.FC<SkillsModalProps> = ({
           </div>
 
           <div className="flex items-center gap-2">
-            <span className="hidden items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 text-[11px] text-emerald-400 sm:inline-flex">
-              <RefreshCw className="h-3 w-3" />
-              Synced w/ OpenCode CLI
-            </span>
+            <button
+              type="button"
+              onClick={handleManualRescan}
+              disabled={rescanning}
+              title="Rescan ~/.opengravity/skills, ~/.config/opencode/skills, ~/.agents/skills, and project workspace skills"
+              className="hidden items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 text-[11px] text-emerald-400 transition hover:bg-emerald-500/20 disabled:opacity-60 sm:inline-flex"
+            >
+              <RefreshCw className={`h-3 w-3 ${rescanning ? 'animate-spin' : ''}`} />
+              Synced • Rescan
+            </button>
             <input
               ref={fileInputRef}
               type="file"
@@ -336,17 +369,27 @@ export const SkillsModal: React.FC<SkillsModalProps> = ({
                     >
                       <div className="flex items-center justify-between gap-2">
                         <span className="truncate font-mono text-claude-text">/{sk.name}</span>
-                        <input
-                          type="checkbox"
-                          aria-label={`Enable skill ${sk.name}`}
-                          checked={sk.enabled}
-                          onClick={(e) => e.stopPropagation()}
-                          onChange={async (e) => {
-                            await window.openGravity.skillsToggle(sk.name, e.target.checked);
-                            onRefresh();
-                          }}
-                          className="accent-claude-accent"
-                        />
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          {(sk.source === 'agents' ||
+                            sk.source === 'opencode' ||
+                            sk.source === 'claude' ||
+                            sk.source === 'workspace') && (
+                            <span className="rounded bg-claude-bg/80 px-1.5 py-0.5 font-mono text-[9px] text-claude-textMuted">
+                              {sk.source === 'agents' ? '.agents' : sk.source}
+                            </span>
+                          )}
+                          <input
+                            type="checkbox"
+                            aria-label={`Enable skill ${sk.name}`}
+                            checked={sk.enabled}
+                            onClick={(e) => e.stopPropagation()}
+                            onChange={async (e) => {
+                              await window.openGravity.skillsToggle(sk.name, e.target.checked);
+                              onRefresh();
+                            }}
+                            className="accent-claude-accent"
+                          />
+                        </div>
                       </div>
                       <div className="mt-1 line-clamp-2 text-[11px] text-claude-textMuted">
                         {sk.description}
@@ -413,7 +456,14 @@ export const SkillsModal: React.FC<SkillsModalProps> = ({
                   </div>
 
                   <div>
-                    <label className="mb-1 block text-claude-textSecondary">SKILL.md Content</label>
+                    <label className="mb-1 flex items-center justify-between gap-2 text-claude-textSecondary">
+                      <span>SKILL.md Content</span>
+                      {!isCreating && selectedSkill?.path && (
+                        <span className="max-w-[360px] truncate font-mono text-[10px] text-claude-textMuted" title={selectedSkill.path}>
+                          {selectedSkill.path}
+                        </span>
+                      )}
+                    </label>
                     <textarea
                       rows={12}
                       value={draftBody}

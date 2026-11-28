@@ -205,7 +205,22 @@ export function extractArtifactsFromToolCalls(
   for (let i = 0; i < toolCalls.length; i++) {
     const tc = toolCalls[i];
     if (tc.status !== 'completed' && tc.status !== 'running') continue;
-    const toolName = (tc.name || '').toLowerCase();
+    const rawToolName = (tc.name || '').trim();
+    const toolName = rawToolName.toLowerCase();
+
+    // 0. Rescue malformed XML-style <antArtifact ...> accidentally emitted as a tool call (e.g. GLM)
+    if (/^<?antartifact\b/i.test(rawToolName)) {
+      let synthetic = rawToolName.startsWith('<') ? rawToolName : `<${rawToolName}`;
+      if (!/<\/antArtifact>\s*$/i.test(synthetic)) {
+        synthetic += '\n</antArtifact>';
+      }
+      const rescued = extractArtifactsFromText(synthetic, messageId, runningHistory);
+      for (const art of rescued.artifacts) {
+        extracted.push({ ...art, isStreaming: tc.status === 'running' });
+        runningHistory.push(art);
+      }
+      continue;
+    }
 
     // 1. Dedicated Stitch Canvas tool: render_canvas({ frames: [...] })
     if (toolName === 'render_canvas' || toolName.endsWith('__render_canvas')) {

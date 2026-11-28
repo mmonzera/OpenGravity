@@ -135,6 +135,19 @@ const MainWorkspace: React.FC = () => {
   const idleMemoryTimerRef = useRef<number | null>(null);
   const extractedConvSignaturesRef = useRef<Map<string, number>>(new Map());
   const thinkingStartTimesRef = useRef<Map<string, number>>(new Map());
+  const latestStreamHandlersRef = useRef<{
+    voiceMode: boolean;
+    settings: AppSettings | null;
+    maybeAutoTitle: (conv: Conversation) => void;
+    scheduleMemoryExtraction: (conv: Conversation) => void;
+    handleSendMessage: (text: string, attachments: AttachmentItem[]) => void;
+  }>({
+    voiceMode: false,
+    settings: null,
+    maybeAutoTitle: () => {},
+    scheduleMemoryExtraction: () => {},
+    handleSendMessage: () => {},
+  });
 
   const pushToast = (toast: Omit<ToastItem, 'id'>, autoDismissMs = 4500) => {
     const id = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
@@ -365,16 +378,23 @@ const MainWorkspace: React.FC = () => {
 
         if (ev.type === 'done' || ev.type === 'error') {
           window.openGravity.saveConversations(updated);
+          window.openGravity
+            .skillsList()
+            .then((list) => {
+              if (Array.isArray(list)) setSkills(list);
+            })
+            .catch(() => {});
         }
         if (ev.type === 'done' && finishedConv) {
-          maybeAutoTitle(finishedConv);
-          scheduleMemoryExtraction(finishedConv);
+          const handlers = latestStreamHandlersRef.current;
+          handlers.maybeAutoTitle(finishedConv);
+          handlers.scheduleMemoryExtraction(finishedConv);
           const finishedMsg = (finishedConv as Conversation).messages.find((m) => m.id === ev.messageId);
           if (finishedMsg?.content) {
-            if (voiceMode) {
-              speakText(finishedMsg.content, settings?.voiceLanguage || 'id-ID');
+            if (handlers.voiceMode) {
+              speakText(finishedMsg.content, handlers.settings?.voiceLanguage || 'id-ID');
             }
-            if (!document.hasFocus() && settings?.desktopNotifications !== false) {
+            if (!document.hasFocus() && handlers.settings?.desktopNotifications !== false) {
               window.openGravity.notifyDesktop({
                 title: (finishedConv as Conversation).title || 'OpenGravity Reply Ready',
                 body: finishedMsg.content.slice(0, 140),
@@ -399,7 +419,7 @@ const MainWorkspace: React.FC = () => {
               },
             ]
           : [];
-        handleSendMessage(data.prompt, atts);
+        latestStreamHandlersRef.current.handleSendMessage(data.prompt, atts);
       }
     });
 
@@ -407,7 +427,7 @@ const MainWorkspace: React.FC = () => {
       unsubStream();
       unsubSpotlight();
     };
-  }, [selectedModel, agentMode, activeProjectId, activeConversationId, draftStyleId, draftThinking, draftWebEnabled, draftIncognito]);
+  }, []);
 
   const activeConversation = useMemo(
     () => conversations.find((c) => c.id === activeConversationId) || null,
@@ -623,10 +643,12 @@ const MainWorkspace: React.FC = () => {
   const handleSendMessage = async (text: string, attachments: AttachmentItem[]) => {
     let workingConv = activeConversation;
     let workingThread = activeThread;
+    const modelForTurn = workingConv?.model || selectedModel;
+    const modeForTurn = workingConv?.agentMode || agentMode;
 
     // Auto-compact if enabled and active conversation exceeds 85% of model context window
     if (workingConv && settings?.autoCompactContext !== false && workingThread.length >= 6) {
-      const modelMeta = models.find((m) => m.id === selectedModel);
+      const modelMeta = models.find((m) => m.id === modelForTurn);
       const limitTokens = modelMeta?.contextWindow || 128000;
       const approxTokens = Math.ceil(
         workingThread.reduce((sum, m) => sum + (m.content?.length || 0), 0) / 4
@@ -661,10 +683,13 @@ const MainWorkspace: React.FC = () => {
       content: '',
       thinking: '',
       toolCalls: [],
-      model: selectedModel,
+      model: modelForTurn,
       createdAt: now + 1,
       isStreaming: true,
     };
+
+    const prevAssist = [...workingThread].reverse().find((m) => m.role === 'assistant');
+    const modelChanged = Boolean(prevAssist?.model && prevAssist.model !== modelForTurn);
 
     let targetConv: Conversation;
     let nextConversations: Conversation[];
@@ -676,8 +701,8 @@ const MainWorkspace: React.FC = () => {
         id: targetConvId,
         title: text.slice(0, 46) || 'New Chat',
         projectId: activeProjectId || undefined,
-        model: selectedModel,
-        agentMode,
+        model: modelForTurn,
+        agentMode: modeForTurn,
         styleId: draftStyleId,
         thinking: draftThinking,
         webEnabled: draftWebEnabled || draftResearchMode,
@@ -696,8 +721,9 @@ const MainWorkspace: React.FC = () => {
     } else {
       targetConv = {
         ...workingConv,
-        model: selectedModel,
-        agentMode,
+        model: modelForTurn,
+        agentMode: modeForTurn,
+        opencodeSessionId: modelChanged ? undefined : workingConv.opencodeSessionId,
         activeLeafId: assistantMsg.id,
         messages: [...workingConv.messages, userMsg, assistantMsg],
         updatedAt: now,
@@ -709,12 +735,14 @@ const MainWorkspace: React.FC = () => {
     setConversations(nextConversations);
     setActiveConversationId(targetConv.id);
     window.openGravity.saveConversations(nextConversations);
-    dispatchGeneration(targetConv, historyForBridge, assistantMsg);
+    dispatchGeneration(targetConv, historyForBridge, assistantMsg, modelChanged);
   };
 
   const handleEditMessage = (messageId: string, newText: string) => {
     if (!activeConversation) return;
     if (isStreaming) window.openGravity.cancelChat(activeConversation.id);
+    const modelForTurn = activeConversation.model || selectedModel;
+    const modeForTurn = activeConversation.agentMode || agentMode;
 
     const oldIdx = activeThread.findIndex((m) => m.id === messageId);
     if (oldIdx === -1) return;
@@ -736,7 +764,7 @@ const MainWorkspace: React.FC = () => {
       content: '',
       thinking: '',
       toolCalls: [],
-      model: selectedModel,
+      model: modelForTurn,
       createdAt: now + 1,
       isStreaming: true,
     };
@@ -746,8 +774,8 @@ const MainWorkspace: React.FC = () => {
     );
     const updatedConv: Conversation = {
       ...activeConversation,
-      model: selectedModel,
-      agentMode,
+      model: modelForTurn,
+      agentMode: modeForTurn,
       opencodeSessionId: undefined, // fresh session from branched point
       activeLeafId: branchedAssistant.id,
       messages: [...cleanedExisting, branchedUser, branchedAssistant],
@@ -764,6 +792,8 @@ const MainWorkspace: React.FC = () => {
   const handleRetryMessage = (assistantMessageId: string) => {
     if (!activeConversation) return;
     if (isStreaming) window.openGravity.cancelChat(activeConversation.id);
+    const modelForTurn = activeConversation.model || selectedModel;
+    const modeForTurn = activeConversation.agentMode || agentMode;
 
     const idx = activeThread.findIndex((m) => m.id === assistantMessageId);
     if (idx === -1) return;
@@ -777,7 +807,7 @@ const MainWorkspace: React.FC = () => {
       content: '',
       thinking: '',
       toolCalls: [],
-      model: selectedModel,
+      model: modelForTurn,
       createdAt: now,
       isStreaming: true,
     };
@@ -787,8 +817,8 @@ const MainWorkspace: React.FC = () => {
     );
     const updatedConv: Conversation = {
       ...activeConversation,
-      model: selectedModel,
-      agentMode,
+      model: modelForTurn,
+      agentMode: modeForTurn,
       opencodeSessionId: undefined,
       activeLeafId: newAssist.id,
       messages: [...cleanedExisting, newAssist],
@@ -1162,12 +1192,43 @@ const MainWorkspace: React.FC = () => {
     setSettings(saved);
   };
 
+  const activeModel = activeConversation?.model || selectedModel;
+  const activeAgentMode = activeConversation?.agentMode || agentMode;
   const activeStyleId = activeConversation?.styleId || draftStyleId;
   const activeThinking = activeConversation?.thinking || draftThinking;
   const activeWebEnabled = activeConversation ? Boolean(activeConversation.webEnabled) : draftWebEnabled;
   const activeResearchMode = activeConversation ? Boolean(activeConversation.researchMode) : draftResearchMode;
   const activeIncognito = activeConversation ? Boolean(activeConversation.incognito) : draftIncognito;
   const isMac = appInfo?.platform === 'darwin';
+
+  latestStreamHandlersRef.current = {
+    voiceMode,
+    settings,
+    maybeAutoTitle,
+    scheduleMemoryExtraction,
+    handleSendMessage,
+  };
+
+  const handleSelectActiveModel = (nextModelId: string) => {
+    if (activeConversation) {
+      if (activeConversation.messages.some((m) => m.isStreaming)) return;
+      if (activeConversation.model === nextModelId) return;
+      updateActiveConvMeta({
+        model: nextModelId,
+        opencodeSessionId: undefined,
+      });
+    } else {
+      setSelectedModel(nextModelId);
+    }
+  };
+
+  const handleSelectActiveAgentMode = (nextMode: AgentMode) => {
+    if (activeConversation) {
+      updateActiveConvMeta({ agentMode: nextMode });
+    } else {
+      setAgentMode(nextMode);
+    }
+  };
 
   const handleCheckUpdates = async () => {
     const st = await window.openGravity.updaterCheck();
@@ -1512,14 +1573,15 @@ const MainWorkspace: React.FC = () => {
         {/* Split View: Chat + Artifacts */}
         <div className="flex min-w-0 min-h-0 flex-1 overflow-hidden">
           <ChatArea
+            conversationKey={activeConversation?.id || '__new__'}
             threadMessages={activeThread}
             allMessages={activeConversation?.messages || []}
             conversationArtifacts={activeConversation?.artifacts}
             models={models}
-            selectedModel={selectedModel}
-            onSelectModel={setSelectedModel}
-            agentMode={agentMode}
-            onSelectAgentMode={setAgentMode}
+            selectedModel={activeModel}
+            onSelectModel={handleSelectActiveModel}
+            agentMode={activeAgentMode}
+            onSelectAgentMode={handleSelectActiveAgentMode}
             styles={styles}
             activeStyleId={activeStyleId}
             onSelectStyle={(sid) => {
@@ -1649,17 +1711,22 @@ const MainWorkspace: React.FC = () => {
                 </div>
               </div>
               <ChatArea
+                conversationKey={`split-${secondaryConversation?.id || '__new__'}`}
                 threadMessages={secondaryThread}
                 allMessages={secondaryConversation?.messages || []}
                 models={models}
                 selectedModel={secondaryConversation?.model || secondaryModel}
                 onSelectModel={(mid) => {
+                  if (isSecondaryStreaming) return;
                   setSecondaryModel(mid);
                   if (secondaryConversation) {
                     const next = conversations.map((c) =>
-                      c.id === secondaryConversation.id ? { ...c, model: mid } : c
+                      c.id === secondaryConversation.id
+                        ? { ...c, model: mid, opencodeSessionId: undefined }
+                        : c
                     );
                     setConversations(next);
+                    window.openGravity.saveConversations(next);
                   }
                 }}
                 agentMode={agentMode}
@@ -1845,7 +1912,7 @@ const MainWorkspace: React.FC = () => {
       {showSkillsModal && (
         <SkillsModal
           skills={skills}
-          defaultModel={selectedModel}
+          defaultModel={activeModel}
           onRefresh={refreshSkills}
           onUseSkillInChat={(skillName) => setDraftAppendText(`Use skill ${skillName} to `)}
           onClose={() => setShowSkillsModal(false)}
@@ -1857,7 +1924,7 @@ const MainWorkspace: React.FC = () => {
           tasks={scheduledTasks}
           projects={projects}
           models={models}
-          defaultModel={selectedModel}
+          defaultModel={activeModel}
           onRefresh={refreshScheduledTasks}
           onOpenConversation={(convId) => {
             setActiveConversationId(convId);

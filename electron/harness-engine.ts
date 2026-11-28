@@ -27,6 +27,7 @@ export const SAFE_READONLY_TOOLS = new Set([
   'delegate_subagent',
   'browser_read_page',
   'render_canvas',
+  'generate_image',
 ]);
 
 export const HARNESS_TOOL_DEFINITIONS = [
@@ -278,6 +279,31 @@ export const HARNESS_TOOL_DEFINITIONS = [
         },
       },
       required: ['frames'],
+    },
+  },
+  {
+    name: 'generate_image',
+    description:
+      'Generate a custom high-resolution image, illustration, 3D artwork, or photo using the Google Gemini Image API and save it locally as an opengravity-asset://generated/<file> URL ready to embed via <img src="..."> or CSS background-image in <antArtifact> UI designs or workspace HTML files.',
+    input_schema: {
+      type: 'object',
+      properties: {
+        prompt: {
+          type: 'string',
+          description:
+            'Detailed visual prompt describing subject, composition, lighting, color palette, and art style.',
+        },
+        filename: {
+          type: 'string',
+          description: 'Optional short filename slug such as "hero-canyon-3d.png"',
+        },
+        aspectRatio: {
+          type: 'string',
+          enum: ['16:9', '1:1', '4:3', '3:4', '9:16'],
+          description: 'Target aspect ratio hint (default "16:9" for banners, "1:1" for icons/avatars)',
+        },
+      },
+      required: ['prompt'],
     },
   },
 ];

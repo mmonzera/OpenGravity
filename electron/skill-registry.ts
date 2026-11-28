@@ -7,7 +7,7 @@ export interface SkillMetadata {
   description: string;
   path: string;
   enabled: boolean;
-  source?: 'opengravity' | 'opencode' | 'synced';
+  source?: 'opengravity' | 'opencode' | 'agents' | 'claude' | 'workspace' | 'synced';
   files?: string[];
   content?: string;
 }
@@ -144,8 +144,10 @@ description: Analyze CSV, Excel (XLSX), or SQLite tables to summarize trends, an
 export class SkillRegistry {
   private skillsDir: string;
   private opencodeSkillsDir: string | null;
+  private isCustomTestDir: boolean;
 
   constructor(customSkillsDir?: string, customOpencodeSkillsDir?: string | null) {
+    this.isCustomTestDir = Boolean(customSkillsDir);
     this.skillsDir = customSkillsDir || path.join(os.homedir(), '.opengravity', 'skills');
     if (customOpencodeSkillsDir === null) {
       this.opencodeSkillsDir = null;
@@ -201,17 +203,49 @@ export class SkillRegistry {
     const fm = match[1];
     let name = fallbackName;
     let description = '';
+    let activeMultilineKey: 'name' | 'description' | null = null;
+    const descLines: string[] = [];
 
     for (const line of fm.split(/\r?\n/)) {
+      if (activeMultilineKey === 'description' && /^\s+\S/.test(line)) {
+        descLines.push(line.trim());
+        continue;
+      }
+      if (/^\s*$/.test(line) && activeMultilineKey === 'description') {
+        continue;
+      }
+
       const m = line.match(/^([a-zA-Z0-9_-]+)\s*:\s*(.*)$/);
-      if (!m) continue;
+      if (!m) {
+        activeMultilineKey = null;
+        continue;
+      }
+
       const key = m[1].toLowerCase();
       let val = m[2].trim();
       if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
         val = val.slice(1, -1);
       }
-      if (key === 'name' && val) name = val;
-      if (key === 'description' && val) description = val;
+
+      if (key === 'name') {
+        activeMultilineKey = null;
+        if (val) name = val;
+      } else if (key === 'description') {
+        if (!val || val === '>' || val === '>-' || val === '|' || val === '|-') {
+          activeMultilineKey = 'description';
+          descLines.length = 0;
+        } else {
+          descLines.length = 0;
+          descLines.push(val);
+          activeMultilineKey = 'description';
+        }
+      } else {
+        activeMultilineKey = null;
+      }
+    }
+
+    if (descLines.length > 0) {
+      description = descLines.join(' ').replace(/\s+/g, ' ').trim();
     }
 
     return {
@@ -221,12 +255,24 @@ export class SkillRegistry {
     };
   }
 
+  private isDirectoryOrSymlink(parentDir: string, entry: fs.Dirent): boolean {
+    if (entry.isDirectory()) return true;
+    if (entry.isSymbolicLink()) {
+      try {
+        return fs.statSync(path.join(parentDir, entry.name)).isDirectory();
+      } catch {
+        return false;
+      }
+    }
+    return false;
+  }
+
   private scanDir(dirPath: string): Map<string, { slug: string; parsed: { name: string; description: string; body: string }; skillFile: string; files: string[] }> {
     const found = new Map<string, { slug: string; parsed: { name: string; description: string; body: string }; skillFile: string; files: string[] }>();
     if (!dirPath || !fs.existsSync(dirPath)) return found;
     const entries = fs.readdirSync(dirPath, { withFileTypes: true });
     for (const entry of entries) {
-      if (!entry.isDirectory()) continue;
+      if (!this.isDirectoryOrSymlink(dirPath, entry)) continue;
       const skillDir = path.join(dirPath, entry.name);
       const skillFile = path.join(skillDir, 'SKILL.md');
       if (!fs.existsSync(skillFile)) continue;
@@ -240,6 +286,41 @@ export class SkillRegistry {
       }
     }
     return found;
+  }
+
+  private getDiscoveryRoots(
+    workspacePaths: string[] = []
+  ): Array<{ dir: string; source: 'opencode' | 'agents' | 'claude' | 'workspace' }> {
+    if (this.isCustomTestDir) return [];
+    const home = os.homedir();
+    const roots: Array<{ dir: string; source: 'opencode' | 'agents' | 'claude' | 'workspace' }> = [];
+    const seenDirs = new Set<string>([path.resolve(this.skillsDir).toLowerCase()]);
+    if (this.opencodeSkillsDir) {
+      seenDirs.add(path.resolve(this.opencodeSkillsDir).toLowerCase());
+    }
+
+    const pushRoot = (dir: string, source: 'opencode' | 'agents' | 'claude' | 'workspace') => {
+      if (!dir) return;
+      const resolved = path.resolve(dir).toLowerCase();
+      if (seenDirs.has(resolved)) return;
+      seenDirs.add(resolved);
+      roots.push({ dir, source });
+    };
+
+    for (const ws of workspacePaths) {
+      const trimmed = String(ws || '').trim();
+      if (!trimmed) continue;
+      pushRoot(path.join(trimmed, '.opengravity', 'skills'), 'workspace');
+      pushRoot(path.join(trimmed, '.agents', 'skills'), 'workspace');
+      pushRoot(path.join(trimmed, '.opencode', 'skills'), 'workspace');
+      pushRoot(path.join(trimmed, '.claude', 'skills'), 'workspace');
+    }
+
+    pushRoot(path.join(home, '.opencode', 'skills'), 'opencode');
+    pushRoot(path.join(home, '.agents', 'skills'), 'agents');
+    pushRoot(path.join(home, '.claude', 'skills'), 'claude');
+
+    return roots;
   }
 
   /**
@@ -273,7 +354,7 @@ export class SkillRegistry {
     }
   }
 
-  listSkills(disabledSkills: string[] = []): SkillMetadata[] {
+  listSkills(disabledSkills: string[] = [], workspacePaths: string[] = []): SkillMetadata[] {
     const disabledSet = new Set(disabledSkills.map((s) => s.toLowerCase()));
     const ogSkills = this.scanDir(this.skillsDir);
     const ocSkills = this.opencodeSkillsDir ? this.scanDir(this.opencodeSkillsDir) : new Map();
@@ -293,19 +374,40 @@ export class SkillRegistry {
       });
     }
 
+    // Priority order after ~/.opengravity/skills:
+    // workspace skills -> ~/.config/opencode/skills -> ~/.opencode/skills -> ~/.agents/skills -> ~/.claude/skills
+    const externalRoots = this.getDiscoveryRoots(workspacePaths);
+    const workspaceRoots = externalRoots.filter((r) => r.source === 'workspace');
+    const globalExternalRoots = externalRoots.filter((r) => r.source !== 'workspace');
+
+    const appendScanned = (
+      scanned: Map<string, { slug: string; parsed: { name: string; description: string; body: string }; skillFile: string; files: string[] }>,
+      source: 'opencode' | 'agents' | 'claude' | 'workspace'
+    ) => {
+      for (const [key, item] of scanned.entries()) {
+        if (merged.has(key)) continue;
+        const isEnabled = !disabledSet.has(key) && !disabledSet.has(item.parsed.name.toLowerCase());
+        merged.set(key, {
+          name: item.parsed.name,
+          description: item.parsed.description.slice(0, 220),
+          path: item.skillFile,
+          enabled: isEnabled,
+          source,
+          files: item.files,
+          content: item.parsed.body,
+        });
+      }
+    };
+
+    for (const root of workspaceRoots) {
+      appendScanned(this.scanDir(root.dir), root.source);
+    }
+
     // Also expose any standalone skills placed directly in ~/.config/opencode/skills
-    for (const [key, item] of ocSkills.entries()) {
-      if (merged.has(key)) continue;
-      const isEnabled = !disabledSet.has(key) && !disabledSet.has(item.parsed.name.toLowerCase());
-      merged.set(key, {
-        name: item.parsed.name,
-        description: item.parsed.description.slice(0, 220),
-        path: item.skillFile,
-        enabled: isEnabled,
-        source: 'opencode',
-        files: item.files,
-        content: item.parsed.body,
-      });
+    appendScanned(ocSkills, 'opencode');
+
+    for (const root of globalExternalRoots) {
+      appendScanned(this.scanDir(root.dir), root.source);
     }
 
     return Array.from(merged.values()).sort((a, b) => a.name.localeCompare(b.name));
@@ -313,11 +415,14 @@ export class SkillRegistry {
 
   loadSkill(
     name: string,
-    disabledSkills: string[] = []
+    disabledSkills: string[] = [],
+    workspacePaths: string[] = []
   ): { found: boolean; enabled: boolean; name: string; content: string; files: string[] } {
     const target = name.trim().toLowerCase();
-    const all = this.listSkills(disabledSkills);
-    const found = all.find((s) => s.name.toLowerCase() === target);
+    const all = this.listSkills(disabledSkills, workspacePaths);
+    const found =
+      all.find((s) => s.name.toLowerCase() === target) ||
+      all.find((s) => path.basename(path.dirname(s.path)).toLowerCase() === target);
     if (!found) {
       return {
         found: false,
@@ -381,14 +486,27 @@ export class SkillRegistry {
     };
   }
 
-  deleteSkill(name: string): boolean {
-    const all = this.listSkills([]);
-    const match = all.find((s) => s.name.toLowerCase() === name.trim().toLowerCase());
+  deleteSkill(name: string, workspacePaths: string[] = []): boolean {
+    const target = name.trim().toLowerCase();
+    const all = this.listSkills([], workspacePaths);
+    const match =
+      all.find((s) => s.name.toLowerCase() === target) ||
+      all.find((s) => path.basename(path.dirname(s.path)).toLowerCase() === target);
     if (!match) return false;
+    if (path.basename(match.path).toLowerCase() !== 'skill.md') return false;
     const dir = path.dirname(match.path);
     const slug = path.basename(dir);
 
-    if (path.resolve(dir).startsWith(path.resolve(this.skillsDir))) {
+    const allowedRoots = new Set<string>([path.resolve(this.skillsDir).toLowerCase()]);
+    if (this.opencodeSkillsDir) {
+      allowedRoots.add(path.resolve(this.opencodeSkillsDir).toLowerCase());
+    }
+    for (const root of this.getDiscoveryRoots(workspacePaths)) {
+      allowedRoots.add(path.resolve(root.dir).toLowerCase());
+    }
+
+    const parentResolved = path.resolve(path.dirname(dir)).toLowerCase();
+    if (allowedRoots.has(parentResolved) && fs.existsSync(dir)) {
       fs.rmSync(dir, { recursive: true, force: true });
     }
     if (this.opencodeSkillsDir) {
