@@ -1,0 +1,86 @@
+{
+  "name": "opengravity",
+  "version": "1.0.0",
+  "description": "Claude Desktop Clone powered by OpenCode Go, MCP Host, Artifacts & Agentic Harness",
+  "author": "mmonzera",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/mmonzera/OpenGravity.git"
+  },
+  "main": "dist-electron/main.js",
+  "scripts": {
+    "dev": "concurrently -k \"vite\" \"wait-on tcp:5173 && tsc -p tsconfig.node.json && cross-env NODE_ENV=development electron .\"",
+    "dev:vite": "vite",
+    "build": "tsc && tsc -p tsconfig.node.json && vite build",
+    "preview": "vite preview",
+    "electron:start": "tsc -p tsconfig.node.json && vite build && cross-env NODE_ENV=production electron .",
+    "icons": "node scripts/generate-icons.cjs",
+    "dist": "node scripts/generate-icons.cjs && tsc && tsc -p tsconfig.node.json && vite build && electron-builder --win"
+  },
+  "build": {
+    "appId": "com.mmonzera.opengravity",
+    "productName": "OpenGravity",
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "dist/**/*",
+      "dist-electron/**/*",
+      "package.json"
+    ],
+    "electronDist": "node_modules/electron/dist",
+    "electronVersion": "33.4.11",
+    "win": {
+      "icon": "build/icon.ico",
+      "signAndEditExecutable": false,
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "artifactName": "${productName}-${version}-Setup-${arch}.${ext}",
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true
+    },
+    "portable": {
+      "artifactName": "${productName}-${version}-Portable-${arch}.${ext}"
+    }
+  },
+  "dependencies": {
+    "lucide-react": "^0.468.0",
+    "marked": "^15.0.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.1",
+    "@types/react": "^18.3.12",
+    "@types/react-dom": "^18.3.1",
+    "@vitejs/plugin-react": "^4.3.4",
+    "autoprefixer": "^10.4.20",
+    "concurrently": "^9.1.0",
+    "cross-env": "^7.0.3",
+    "electron": "^33.2.1",
+    "electron-builder": "^26.18.0",
+    "postcss": "^8.4.49",
+    "tailwindcss": "^3.4.16",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.3",
+    "wait-on": "^8.0.1"
+  }
+}

@@ -1,0 +1,175 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root,
+html.dark {
+  color-scheme: dark;
+  --bg-primary: 25 25 24;
+  --bg-sidebar: 20 20 19;
+  --bg-surface: 35 34 32;
+  --bg-surface-hover: 46 45 42;
+  --bg-input: 38 37 34;
+  --border-subtle: rgba(255, 248, 235, 0.08);
+  --border-strong: rgba(255, 248, 235, 0.16);
+  --text-primary: 236 233 225;
+  --text-secondary: 181 176 164;
+  --text-muted: 132 127 117;
+}
+
+html.light {
+  color-scheme: light;
+  --bg-primary: 245 244 239;
+  --bg-sidebar: 235 232 224;
+  --bg-surface: 255 255 255;
+  --bg-surface-hover: 230 227 218;
+  --bg-input: 255 255 255;
+  --border-subtle: rgba(31, 30, 26, 0.09);
+  --border-strong: rgba(31, 30, 26, 0.18);
+  --text-primary: 31 30 26;
+  --text-secondary: 88 85 77;
+  --text-muted: 138 134 124;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+}
+
+.drag-region {
+  -webkit-app-region: drag;
+}
+
+.no-drag {
+  -webkit-app-region: no-drag;
+}
+
+/* Custom Claude-style subtle scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(130, 125, 115, 0.28);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(130, 125, 115, 0.48);
+}
+
+/* Markdown prose inside chat */
+.claude-prose {
+  font-size: 0.94rem;
+  line-height: 1.68;
+  color: rgb(var(--text-primary));
+  max-width: 100%;
+  overflow-wrap: break-word;
+  word-break: break-word;
+}
+
+.claude-prose h1,
+.claude-prose h2,
+.claude-prose h3 {
+  font-family: 'Newsreader', Georgia, serif;
+  font-weight: 500;
+  margin-top: 1.15em;
+  margin-bottom: 0.45em;
+  letter-spacing: -0.01em;
+}
+
+.claude-prose h1 { font-size: 1.45rem; }
+.claude-prose h2 { font-size: 1.25rem; }
+.claude-prose h3 { font-size: 1.08rem; }
+
+.claude-prose p {
+  margin-bottom: 0.75em;
+}
+
+.claude-prose p:last-child {
+  margin-bottom: 0;
+}
+
+.claude-prose ul,
+.claude-prose ol {
+  margin-left: 1.25rem;
+  margin-bottom: 0.75em;
+}
+
+.claude-prose ul { list-style-type: disc; }
+.claude-prose ol { list-style-type: decimal; }
+
+.claude-prose code {
+  font-family: 'JetBrains Mono', Consolas, monospace;
+  font-size: 0.84em;
+  padding: 0.14rem 0.36rem;
+  border-radius: 5px;
+  background: rgba(217, 119, 87, 0.14);
+  color: #e48e6f;
+}
+
+.claude-prose pre {
+  background: #121211;
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  padding: 0.9rem 1rem;
+  max-width: 100%;
+  overflow-x: auto;
+  margin: 0.8rem 0;
+}
+
+html.light .claude-prose pre {
+  background: #1f1e1a;
+  color: #ece9e1;
+}
+
+.claude-prose pre code {
+  background: transparent;
+  padding: 0;
+  color: inherit;
+  font-size: 0.83rem;
+}
+
+.claude-prose blockquote {
+  border-left: 2px solid #d97757;
+  padding-left: 0.9rem;
+  color: rgb(var(--text-secondary));
+  margin: 0.75rem 0;
+}
+
+.claude-prose a {
+  color: #d97757;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.claude-prose table {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+  border-collapse: collapse;
+  margin: 0.8rem 0;
+  font-size: 0.86rem;
+}
+
+.claude-prose th,
+.claude-prose td {
+  border: 1px solid var(--border-subtle);
+  padding: 0.45rem 0.7rem;
+  text-align: left;
+}
+
+.claude-prose th {
+  background: rgb(var(--bg-surface));
+}
