@@ -74,6 +74,50 @@ export type SlashActionName =
   | 'voice'
   | 'canvas';
 
+export function parseMessageSkillBadges(
+  rawText: string,
+  knownSkills?: SkillItem[]
+): { skills: string[]; cleanText: string } {
+  const skillsFound: string[] = [];
+  let rest = String(rawText || '');
+  const enabledNames = new Set(
+    (knownSkills || []).map((s) => String(s.name || '').toLowerCase())
+  );
+
+  while (true) {
+    const tagMatch = rest.match(/^\[skill:([a-zA-Z0-9_-]+)\](?:\r?\n)?/i);
+    if (tagMatch) {
+      skillsFound.push(tagMatch[1]);
+      rest = rest.slice(tagMatch[0].length);
+      continue;
+    }
+    const legacyMatch = rest.match(/^Use skill\s+([a-zA-Z0-9_-]+)\s*(?:to\b|:)\s*/i);
+    if (legacyMatch) {
+      skillsFound.push(legacyMatch[1]);
+      rest = rest.slice(legacyMatch[0].length);
+      continue;
+    }
+    const slashMatch = rest.match(/^\/([a-zA-Z0-9_-]+)(?:\r?\n|\s+(?=\S))/);
+    if (slashMatch && enabledNames.has(slashMatch[1].toLowerCase())) {
+      skillsFound.push(slashMatch[1]);
+      rest = rest.slice(slashMatch[0].length);
+      continue;
+    }
+    break;
+  }
+
+  return {
+    skills: Array.from(new Set(skillsFound)),
+    cleanText: rest,
+  };
+}
+
+export function composeInputWithSkillBadges(skillsList: string[], cleanText: string): string {
+  const unique = Array.from(new Set(skillsList.filter(Boolean)));
+  if (unique.length === 0) return cleanText;
+  return `${unique.map((s) => `[skill:${s}]`).join('\n')}\n${cleanText}`;
+}
+
 interface ChatAreaProps {
   conversationKey?: string;
   threadMessages: ChatMessage[];
@@ -413,6 +457,25 @@ export const ComposerBox: React.FC<ComposerBoxProps> = ({
   const contextPct = Math.min(100, Math.round((estimatedTokens / contextLimit) * 100));
   const supportsThinking = currentModelObj.supportsThinking !== false;
 
+  const { skills: activeSkillBadges, cleanText: visibleInput } = useMemo(
+    () => parseMessageSkillBadges(input, skills),
+    [input, skills]
+  );
+
+  const addSkillBadge = (skillName: string, nextVisible?: string) => {
+    const cleanName = String(skillName || '').trim();
+    if (!cleanName) return;
+    const nextSkills = activeSkillBadges.includes(cleanName)
+      ? activeSkillBadges
+      : [...activeSkillBadges, cleanName];
+    setInput(composeInputWithSkillBadges(nextSkills, nextVisible ?? visibleInput));
+  };
+
+  const removeSkillBadge = (skillName: string) => {
+    const nextSkills = activeSkillBadges.filter((s) => s !== skillName);
+    setInput(composeInputWithSkillBadges(nextSkills, visibleInput));
+  };
+
   const filteredModels = useMemo(() => {
     const q = modelQuery.trim().toLowerCase();
     if (!q) return models;
@@ -427,24 +490,24 @@ export const ComposerBox: React.FC<ComposerBoxProps> = ({
   useEffect(() => {
     const el = textareaRef.current;
     if (!el) return;
-    if (!input) {
+    if (!visibleInput) {
       el.style.height = '';
     } else {
       el.style.height = 'auto';
       el.style.height = `${Math.min(el.scrollHeight, 220)}px`;
     }
-  }, [input]);
+  }, [visibleInput]);
 
-  // Detect active /slash or @mention token at the end of input
+  // Detect active /slash or @mention token at the end of visible input
   const triggerMatch = useMemo(() => {
     if (popupDismissed) return null;
-    const m = input.match(/(?:^|\s)([/@])([^\s/@]*)$/);
+    const m = visibleInput.match(/(?:^|\s)([/@])([^\s/@]*)$/);
     if (!m) return null;
     const prefix = m[1] as '/' | '@';
     const query = m[2] || '';
-    const tokenStart = input.length - query.length - 1;
+    const tokenStart = visibleInput.length - query.length - 1;
     return { mode: prefix === '/' ? ('slash' as const) : ('mention' as const), query, tokenStart };
-  }, [input, popupDismissed]);
+  }, [visibleInput, popupDismissed]);
 
   useEffect(() => {
     setPopupSelIdx(0);
@@ -538,10 +601,10 @@ export const ComposerBox: React.FC<ComposerBoxProps> = ({
 
   const handleSelectPopupItem = async (item: ComposerPopupItem) => {
     if (!triggerMatch) return;
-    const before = input.slice(0, triggerMatch.tokenStart);
+    const before = visibleInput.slice(0, triggerMatch.tokenStart);
 
     if (item.kind === 'command') {
-      setInput(before.trimEnd());
+      setInput(composeInputWithSkillBadges(activeSkillBadges, before.trimEnd()));
       const actionMap: Record<string, SlashActionName> = {
         'cmd-research': 'research',
         'cmd-compact': 'compact',
@@ -564,13 +627,13 @@ export const ComposerBox: React.FC<ComposerBoxProps> = ({
     }
 
     if (item.kind === 'skill') {
-      setInput(`${before}Use skill ${item.payload} to `);
+      addSkillBadge(String(item.payload || ''), before.trimEnd());
       textareaRef.current?.focus();
       return;
     }
 
     if (item.kind === 'file' && item.payload?.fullPath) {
-      setInput(`${before}${item.label} `);
+      setInput(composeInputWithSkillBadges(activeSkillBadges, `${before}${item.label} `));
       const att = await window.openGravity.readFileAttachment(item.payload.fullPath);
       if (att) {
         setAttachments((prev) =>
@@ -583,12 +646,12 @@ export const ComposerBox: React.FC<ComposerBoxProps> = ({
 
     if (item.kind === 'project' && item.payload?.id && onSelectProjectFromMention) {
       onSelectProjectFromMention(item.payload.id);
-      setInput(before.trimEnd());
+      setInput(composeInputWithSkillBadges(activeSkillBadges, before.trimEnd()));
       textareaRef.current?.focus();
       return;
     }
 
-    setInput(`${before}${item.label} `);
+    setInput(composeInputWithSkillBadges(activeSkillBadges, `${before}${item.label} `));
     textareaRef.current?.focus();
   };
 
@@ -727,9 +790,27 @@ export const ComposerBox: React.FC<ComposerBoxProps> = ({
         />
       )}
 
-      {/* Active Mode Badges (Research / Web / Voice / Incognito) */}
-      {(researchMode || webEnabled || voiceMode || incognito) && (
+      {/* Active Mode & Skill Badges */}
+      {(activeSkillBadges.length > 0 || researchMode || webEnabled || voiceMode || incognito) && (
         <div className="flex flex-wrap items-center gap-1.5 px-4 pt-2.5">
+          {activeSkillBadges.map((sk) => (
+            <span
+              key={sk}
+              data-skill-badge={sk}
+              className="inline-flex items-center gap-1.5 rounded-full border border-claude-accent/35 bg-claude-accentSoft px-2.5 py-0.5 text-[11px] font-medium text-claude-accent"
+            >
+              <Sparkles className="h-3 w-3 shrink-0" />
+              <span className="font-mono">{sk}</span>
+              <button
+                type="button"
+                aria-label={`Remove skill ${sk}`}
+                onClick={() => removeSkillBadge(sk)}
+                className="ml-0.5 rounded-full hover:opacity-75"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </span>
+          ))}
           {researchMode && (
             <span className="inline-flex items-center gap-1 rounded-full bg-claude-accentSoft px-2 py-0.5 text-[11px] font-medium text-claude-accent">
               <Telescope className="h-3 w-3" />
@@ -828,11 +909,11 @@ export const ComposerBox: React.FC<ComposerBoxProps> = ({
       <textarea
         ref={textareaRef}
         rows={compact ? 3 : 2}
-        value={input}
+        value={visibleInput}
         onPaste={handlePaste}
         onChange={(e) => {
           setPopupDismissed(false);
-          setInput(e.target.value);
+          setInput(composeInputWithSkillBadges(activeSkillBadges, e.target.value));
           e.target.style.height = 'auto';
           e.target.style.height = `${Math.min(e.target.scrollHeight, 220)}px`;
         }}
@@ -859,15 +940,24 @@ export const ComposerBox: React.FC<ComposerBoxProps> = ({
               return;
             }
           }
+          if (e.key === 'Backspace' && !visibleInput && activeSkillBadges.length > 0) {
+            e.preventDefault();
+            removeSkillBadge(activeSkillBadges[activeSkillBadges.length - 1]);
+            return;
+          }
           if (e.key === 'Enter' && !e.shiftKey) {
             e.preventDefault();
             onSend();
-          } else if (e.key === 'ArrowUp' && !input.trim() && onArrowUpEmpty) {
+          } else if (e.key === 'ArrowUp' && !visibleInput.trim() && onArrowUpEmpty) {
             e.preventDefault();
             onArrowUpEmpty();
           }
         }}
-        placeholder={`${placeholder} (Type / for commands & skills, @ for files)`}
+        placeholder={
+          activeSkillBadges.length > 0
+            ? `Tulis instruksi untuk ${activeSkillBadges.map((s) => `/${s}`).join(', ')}...`
+            : `${placeholder} (Type / for commands & skills, @ for files)`
+        }
         className="w-full resize-none bg-transparent px-4 pt-3.5 text-[15px] leading-relaxed text-claude-text placeholder:text-claude-textMuted focus:outline-none"
       />
 
@@ -878,9 +968,10 @@ export const ComposerBox: React.FC<ComposerBoxProps> = ({
             onAttachFiles={onAttachFiles}
             onCaptureScreen={onCaptureScreen}
             onOpenProjects={onOpenProjectsModal}
-            onInsertSkillPrompt={(skillName) =>
-              setInput(input ? `${input}\nUse skill ${skillName}: ` : `Use skill ${skillName} to `)
-            }
+            onInsertSkillPrompt={(skillName) => {
+              addSkillBadge(skillName);
+              textareaRef.current?.focus();
+            }}
             skills={skills}
             webEnabled={webEnabled}
             onToggleWeb={onToggleWeb}
@@ -1110,7 +1201,10 @@ export const ComposerBox: React.FC<ComposerBoxProps> = ({
             <button
               type="button"
               onClick={onSend}
-              disabled={models.length === 0 || (!input.trim() && attachments.length === 0)}
+              disabled={
+                models.length === 0 ||
+                (!visibleInput.trim() && attachments.length === 0 && activeSkillBadges.length === 0)
+              }
               aria-label="Send message"
               title={models.length === 0 ? 'Hubungkan provider AI terlebih dahulu' : 'Send message'}
               className="agy-press og-brand-gradient flex h-8 w-8 items-center justify-center rounded-full text-white shadow-sm transition hover:opacity-95 disabled:cursor-not-allowed disabled:opacity-35"
@@ -1214,7 +1308,20 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
 
   useEffect(() => {
     if (draftAppendText) {
-      setInput((prev) => (prev ? `${prev}\n${draftAppendText}` : draftAppendText));
+      setInput((prev) => {
+        const incParsed = parseMessageSkillBadges(draftAppendText, skills);
+        if (incParsed.skills.length > 0) {
+          const prevParsed = parseMessageSkillBadges(prev, skills);
+          const mergedSkills = Array.from(new Set([...prevParsed.skills, ...incParsed.skills]));
+          const mergedText = incParsed.cleanText
+            ? prevParsed.cleanText
+              ? `${prevParsed.cleanText}\n${incParsed.cleanText}`
+              : incParsed.cleanText
+            : prevParsed.cleanText;
+          return composeInputWithSkillBadges(mergedSkills, mergedText);
+        }
+        return prev ? `${prev}\n${draftAppendText}` : draftAppendText;
+      });
       onClearDraftAppendText?.();
     }
   }, [draftAppendText]);
@@ -1744,22 +1851,39 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                         </div>
                       </div>
                     ) : (() => {
-                      const rawUser = msg.content || '';
+                      const { skills: msgSkillBadges, cleanText: rawUser } =
+                        parseMessageSkillBadges(msg.content || '', skills);
                       const isLongPrompt =
                         rawUser.length > 650 || rawUser.split(/\r?\n/).length > 12;
                       const isExpanded = Boolean(expandedUserMsgs[msg.id]);
                       return (
                         <div>
-                          <div
-                            className={`relative whitespace-pre-wrap break-words leading-relaxed ${
-                              isLongPrompt && !isExpanded ? 'max-h-[200px] overflow-hidden' : ''
-                            }`}
-                          >
-                            {rawUser}
-                            {isLongPrompt && !isExpanded && (
-                              <div className="pointer-events-none absolute inset-x-0 bottom-0 h-12 bg-gradient-to-t from-claude-surface via-claude-surface/80 to-transparent" />
-                            )}
-                          </div>
+                          {msgSkillBadges.length > 0 && (
+                            <div className="mb-1.5 flex flex-wrap items-center gap-1.5">
+                              {msgSkillBadges.map((sk) => (
+                                <span
+                                  key={sk}
+                                  data-message-skill-badge={sk}
+                                  className="inline-flex items-center gap-1 rounded-full border border-claude-accent/35 bg-claude-accentSoft px-2.5 py-0.5 font-mono text-[11px] font-medium text-claude-accent"
+                                >
+                                  <Sparkles className="h-3 w-3 shrink-0" />
+                                  <span>{sk}</span>
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                          {rawUser.trim() && (
+                            <div
+                              className={`relative whitespace-pre-wrap break-words leading-relaxed ${
+                                isLongPrompt && !isExpanded ? 'max-h-[200px] overflow-hidden' : ''
+                              }`}
+                            >
+                              {rawUser}
+                              {isLongPrompt && !isExpanded && (
+                                <div className="pointer-events-none absolute inset-x-0 bottom-0 h-12 bg-gradient-to-t from-claude-surface via-claude-surface/80 to-transparent" />
+                              )}
+                            </div>
+                          )}
                           {isLongPrompt && (
                             <button
                               type="button"

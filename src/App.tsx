@@ -2200,7 +2200,7 @@ const MainWorkspace: React.FC = () => {
           skills={skills}
           defaultModel={activeModel}
           onRefresh={refreshSkills}
-          onUseSkillInChat={(skillName) => setDraftAppendText(`Use skill ${skillName} to `)}
+          onUseSkillInChat={(skillName) => setDraftAppendText(`[skill:${skillName}]`)}
           onClose={() => setShowSkillsModal(false)}
         />
       )}

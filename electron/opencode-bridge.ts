@@ -1144,6 +1144,54 @@ export class OpenCodeBridge {
     }
   }
 
+  private expandSkillTagsInText(rawText: string, workspaceDir?: string): string {
+    let rest = String(rawText || '');
+    const skillsFound: string[] = [];
+
+    while (true) {
+      const tagMatch = rest.match(/^\[skill:([a-zA-Z0-9_-]+)\](?:\r?\n)?/i);
+      if (tagMatch) {
+        skillsFound.push(tagMatch[1]);
+        rest = rest.slice(tagMatch[0].length);
+        continue;
+      }
+      const legacyMatch = rest.match(/^Use skill\s+([a-zA-Z0-9_-]+)\s*(?:to\b|:)\s*/i);
+      if (legacyMatch) {
+        skillsFound.push(legacyMatch[1]);
+        rest = rest.slice(legacyMatch[0].length);
+        continue;
+      }
+      break;
+    }
+
+    if (skillsFound.length === 0) return rawText;
+
+    const settings = this.storage.getSettings();
+    const unique = Array.from(new Set(skillsFound));
+    const workspacePaths = workspaceDir ? [workspaceDir] : [];
+    const loadedBlocks: string[] = [];
+
+    for (const sk of unique) {
+      try {
+        const loaded = this.skillRegistry.loadSkill(
+          sk,
+          settings?.disabledSkills || [],
+          workspacePaths
+        );
+        if (loaded.found && loaded.enabled && loaded.content) {
+          loadedBlocks.push(`<loaded_skill name="${sk}">\n${loaded.content}\n</loaded_skill>`);
+        }
+      } catch {}
+    }
+
+    const cleanBody = rest.trim();
+    const header = cleanBody
+      ? `[Active Skill(s): ${unique.join(', ')} — follow the skill instructions carefully]\n\n${cleanBody}`
+      : `Apply active skill(s): ${unique.join(', ')} carefully.`;
+
+    return loadedBlocks.length > 0 ? `${header}\n\n${loadedBlocks.join('\n\n')}` : header;
+  }
+
   private async runViaOpencodeCli(
     payload: SendMessagePayload,
     workspaceDir: string,
@@ -1155,8 +1203,10 @@ export class OpenCodeBridge {
     const lastUser = [...payload.messages].reverse().find((m) => m.role === 'user');
     if (!lastUser) throw new Error('No user message found');
 
-    const rawUserText =
-      lastUser.content?.trim() || 'Please inspect and respond to the attached image/file(s).';
+    const rawUserText = this.expandSkillTagsInText(
+      lastUser.content?.trim() || 'Please inspect and respond to the attached image/file(s).',
+      workspaceDir
+    );
 
     let promptText = rawUserText;
     const attachmentsToMaterialize: NonNullable<typeof lastUser.attachments> = [];
@@ -1164,10 +1214,27 @@ export class OpenCodeBridge {
     if (!payload.opencodeSessionId) {
       const sysPrompt = this.buildSystemPrompt(payload);
       // Include up to 24 messages (capped at ~65k chars so full <antArtifact> designs survive model switches)
+      // Walk newest->oldest so earlier superseded artifact versions are omitted and failed empty turns skipped
       const historySlice = payload.messages.slice(0, -1).slice(-24);
+      const seenArtifactIds = new Set<string>();
       let histText = '';
       for (let i = historySlice.length - 1; i >= 0; i--) {
-        const entry = `${historySlice[i].role.toUpperCase()}: ${historySlice[i].content}`;
+        let msgBody = String(historySlice[i].content || '').trim();
+        if (!msgBody) continue;
+        msgBody = msgBody.replace(
+          /<antArtifact\b([^>]*)>([\s\S]*?)<\/antArtifact>/gi,
+          (fullMatch, attrs: string) => {
+            const idMatch = attrs.match(/\bidentifier=["']([^"']+)["']/i);
+            const artId = idMatch?.[1];
+            if (!artId) return fullMatch;
+            if (seenArtifactIds.has(artId)) {
+              return `<antArtifact${attrs}>\n/* [Superseded earlier version of "${artId}" omitted — see latest version below] */\n</antArtifact>`;
+            }
+            seenArtifactIds.add(artId);
+            return fullMatch;
+          }
+        );
+        const entry = `${historySlice[i].role.toUpperCase()}: ${msgBody}`;
         if (histText.length + entry.length > 65000) break;
         histText = entry + (histText ? '\n\n' + histText : '');
       }
@@ -1226,16 +1293,18 @@ export class OpenCodeBridge {
     for (const fp of attachedFiles) {
       args.push('--file', fp);
     }
-    args.push(promptText);
 
     const cwd = fs.existsSync(workspaceDir) ? workspaceDir : getDefaultWorkspaceDir();
 
     await new Promise<void>((resolve, reject) => {
       const child = this.spawnBinary(bin, args, {
         cwd,
-        stdio: ['ignore', 'pipe', 'pipe'],
+        stdio: ['pipe', 'pipe', 'pipe'],
         windowsHide: true,
       });
+
+      child.stdin?.on('error', () => {});
+      child.stdin?.end(promptText, 'utf-8');
 
       this.activeChildProcesses.set(payload.conversationId, child);
 
@@ -2268,12 +2337,18 @@ export class OpenCodeBridge {
 
     const conversationMsgs: any[] = [
       { role: 'system', content: systemPrompt },
-      ...payload.messages.map((m) => {
+      ...payload.messages.map((m, idx) => {
+        const isLastUser = idx === payload.messages.length - 1 && m.role === 'user';
+        const effectiveContent = isLastUser
+          ? this.expandSkillTagsInText(m.content || '', workspaceDir)
+          : m.content;
         if (m.attachments?.some((a) => a.dataUrl || a.textContent)) {
           const contentParts: any[] = [
             {
               type: 'text',
-              text: m.content?.trim() || 'Please inspect and respond to the attached image/file(s).',
+              text:
+                effectiveContent?.trim() ||
+                'Please inspect and respond to the attached image/file(s).',
             },
           ];
           for (const att of m.attachments) {
@@ -2290,7 +2365,7 @@ export class OpenCodeBridge {
           }
           return { role: m.role, content: contentParts };
         }
-        return { role: m.role, content: m.content };
+        return { role: m.role, content: effectiveContent };
       }),
     ];
 
@@ -3055,9 +3130,11 @@ export class OpenCodeBridge {
       try {
         const child = this.spawnBinary(
           bin,
-          ['run', '--archived', '--format', 'json', '--model', cliModel, safePrompt],
-          { cwd: getDefaultWorkspaceDir(), stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true }
+          ['run', '--archived', '--format', 'json', '--model', cliModel],
+          { cwd: getDefaultWorkspaceDir(), stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true }
         );
+        child.stdin?.on('error', () => {});
+        child.stdin?.end(safePrompt, 'utf-8');
         this.utilityProcesses.add(child);
         let buf = '';
         let collected = '';
