@@ -1,6 +1,7 @@
-import { spawn } from 'child_process';
+import { spawn, ChildProcess } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
+import { killProcessTree } from './process-utils';
 
 export interface HarnessToolResult {
   success: boolean;
@@ -263,6 +264,20 @@ export class HarnessEngine {
     string,
     { resolve: (decision: 'approve' | 'always-allow' | 'deny') => void }
   >();
+  private activeCommands = new Set<ChildProcess>();
+
+  killAllActiveCommands(): void {
+    for (const proc of this.activeCommands) {
+      killProcessTree(proc);
+    }
+    this.activeCommands.clear();
+    for (const [, entry] of this.pendingApprovals) {
+      try {
+        entry.resolve('deny');
+      } catch {}
+    }
+    this.pendingApprovals.clear();
+  }
 
   resolvePermission(toolCallId: string, decision: 'approve' | 'always-allow' | 'deny') {
     const entry = this.pendingApprovals.get(toolCallId);
@@ -478,13 +493,13 @@ export class HarnessEngine {
         stdio: ['ignore', 'pipe', 'pipe'],
         windowsHide: true,
       });
+      this.activeCommands.add(child);
 
       let stdout = '';
       let stderr = '';
       const timer = setTimeout(() => {
-        try {
-          child.kill();
-        } catch {}
+        this.activeCommands.delete(child);
+        killProcessTree(child);
         resolve({
           success: false,
           output: (stdout + '\n' + stderr + '\n[Command timed out after 30s]').trim(),
@@ -500,6 +515,7 @@ export class HarnessEngine {
 
       child.on('close', (code) => {
         clearTimeout(timer);
+        this.activeCommands.delete(child);
         const combined = [stdout.trim(), stderr.trim()].filter(Boolean).join('\n--- stderr ---\n');
         resolve({
           success: code === 0,
@@ -509,6 +525,7 @@ export class HarnessEngine {
 
       child.on('error', (err) => {
         clearTimeout(timer);
+        this.activeCommands.delete(child);
         resolve({ success: false, output: err.message });
       });
     });

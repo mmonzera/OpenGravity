@@ -3,6 +3,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
 import { getClaudeConfigPath } from './platform-env';
+import { killProcessTree } from './process-utils';
 
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const JSZip = require('jszip');
@@ -294,9 +295,7 @@ class StdioMcpClient {
 
   disconnect() {
     if (this.proc) {
-      try {
-        this.proc.kill();
-      } catch {}
+      killProcessTree(this.proc);
       this.proc = null;
     }
   }

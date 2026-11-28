@@ -19,6 +19,8 @@ let mainWindow: BrowserWindow | null = null;
 let spotlightWindow: BrowserWindow | null = null;
 let tray: Tray | null = null;
 let isQuitting = false;
+let shutdownCleaned = false;
+let updateCheckInterval: NodeJS.Timeout | null = null;
 const pendingBrowserCmds = new Map<
   string,
   { resolve: (res: { ok: boolean; output: string; imageDataUrl?: string }) => void; timer: NodeJS.Timeout }
@@ -86,6 +88,12 @@ function createMainWindow() {
     if (!isQuitting && storage?.getSettings()?.minimizeToTray) {
       e.preventDefault();
       mainWindow?.hide();
+      return;
+    }
+    isQuitting = true;
+    cleanupBeforeExit();
+    if (process.platform !== 'darwin') {
+      setImmediate(() => app.quit());
     }
   });
 
@@ -734,7 +742,12 @@ app.whenReady().then(async () => {
     promptComposer,
     dispatchBrowserCommand
   );
-  updater = new UpdaterService(() => [mainWindow, spotlightWindow]);
+  updater = new UpdaterService(
+    () => [mainWindow, spotlightWindow],
+    () => {
+      isQuitting = true;
+    }
+  );
   scheduler = new SchedulerService(storage, bridge, () => [mainWindow, spotlightWindow]);
 
   setupMacMenu();
@@ -784,7 +797,7 @@ app.whenReady().then(async () => {
     setTimeout(() => {
       updater.checkForUpdates().catch(() => {});
     }, 6000);
-    setInterval(() => {
+    updateCheckInterval = setInterval(() => {
       if (storage.getSettings()?.autoCheckUpdates !== false) {
         updater.checkForUpdates().catch(() => {});
       }
@@ -796,17 +809,61 @@ app.whenReady().then(async () => {
   });
 });
 
+function cleanupBeforeExit() {
+  if (shutdownCleaned) return;
+  shutdownCleaned = true;
+  isQuitting = true;
+
+  if (updateCheckInterval) {
+    clearInterval(updateCheckInterval);
+    updateCheckInterval = null;
+  }
+
+  for (const [, pending] of pendingBrowserCmds) {
+    clearTimeout(pending.timer);
+  }
+  pendingBrowserCmds.clear();
+
+  try {
+    globalShortcut.unregisterAll();
+  } catch {}
+  try {
+    scheduler?.stop();
+  } catch {}
+  try {
+    bridge?.shutdownAll();
+  } catch {}
+  try {
+    harness?.killAllActiveCommands();
+  } catch {}
+  try {
+    mcpHost?.disconnectAll();
+  } catch {}
+
+  if (spotlightWindow && !spotlightWindow.isDestroyed()) {
+    try {
+      spotlightWindow.destroy();
+    } catch {}
+    spotlightWindow = null;
+  }
+  if (tray) {
+    try {
+      tray.destroy();
+    } catch {}
+    tray = null;
+  }
+}
+
 app.on('before-quit', () => {
   isQuitting = true;
+  cleanupBeforeExit();
 });
 
 app.on('will-quit', () => {
-  globalShortcut.unregisterAll();
-  scheduler?.stop();
-  mcpHost?.disconnectAll();
-  tray?.destroy();
-  tray = null;
-  storage?.close();
+  cleanupBeforeExit();
+  try {
+    storage?.close();
+  } catch {}
 });
 
 app.on('window-all-closed', () => {

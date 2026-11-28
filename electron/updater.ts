@@ -110,7 +110,10 @@ export class UpdaterService {
   private isPortable: boolean;
   private isGitSource: boolean;
 
-  constructor(private getWindows: () => Array<BrowserWindow | null>) {
+  constructor(
+    private getWindows: () => Array<BrowserWindow | null>,
+    private onPrepareQuit?: () => void
+  ) {
     this.isPortable = Boolean(process.env.PORTABLE_EXECUTABLE_DIR);
     this.isGitSource = !app.isPackaged && fs.existsSync(path.join(process.cwd(), '.git'));
     const initialMode: UpdateMode = this.isGitSource
@@ -409,6 +412,7 @@ export class UpdaterService {
 
   async installAndRestart(): Promise<boolean> {
     if (this.state.mode === 'auto-updater' && this.state.status === 'downloaded') {
+      this.onPrepareQuit?.();
       setImmediate(() => {
         autoUpdater.quitAndInstall(false, true);
       });
@@ -416,6 +420,7 @@ export class UpdaterService {
     }
 
     if (this.state.mode === 'git-source' && this.state.status === 'downloaded') {
+      this.onPrepareQuit?.();
       app.relaunch();
       app.exit(0);
       return true;
@@ -427,8 +432,11 @@ export class UpdaterService {
         this.setState({ status: 'error', error: openErr });
         return false;
       }
-      if (process.platform === 'win32' && !this.isPortable) {
-        setTimeout(() => app.quit(), 400);
+      if (process.platform === 'win32') {
+        setTimeout(() => {
+          this.onPrepareQuit?.();
+          app.quit();
+        }, 400);
       }
       return true;
     }

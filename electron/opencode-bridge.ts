@@ -1,4 +1,4 @@
-import { spawn, ChildProcess } from 'child_process';
+import { spawn, spawnSync, ChildProcess } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
@@ -10,6 +10,7 @@ import { SkillRegistry } from './skill-registry';
 import { WebTools } from './web-tools';
 import { PromptComposer } from './prompt-composer';
 import { getDefaultOpenCodeBinary } from './platform-env';
+import { killProcessTree } from './process-utils';
 import { runSandboxCode } from './sandbox-runner';
 
 export interface BrowserAgentBridgeCmd {
@@ -67,6 +68,8 @@ function parseFallbackToolCalls(text: string): Array<{ id: string; name: string;
 export class OpenCodeBridge {
   private activeAbortControllers = new Map<string, AbortController>();
   private activeChildProcesses = new Map<string, ChildProcess>();
+  private activeOpencodeSessions = new Map<string, string>();
+  private utilityProcesses = new Set<ChildProcess>();
 
   constructor(
     private storage: StorageManager,
@@ -100,6 +103,57 @@ export class OpenCodeBridge {
     return spawn(bin, args, opts);
   }
 
+  private spawnBinarySync(bin: string, args: string[], timeoutMs = 2000): void {
+    try {
+      if (
+        process.platform === 'win32' &&
+        (bin.toLowerCase().endsWith('.cmd') ||
+          bin.toLowerCase().endsWith('.bat') ||
+          !bin.toLowerCase().endsWith('.exe'))
+      ) {
+        spawnSync('cmd.exe', ['/d', '/s', '/c', bin, ...args], {
+          stdio: 'ignore',
+          windowsHide: true,
+          timeout: timeoutMs,
+        });
+      } else {
+        spawnSync(bin, args, {
+          stdio: 'ignore',
+          windowsHide: true,
+          timeout: timeoutMs,
+        });
+      }
+    } catch {
+      // ignore best-effort cleanup failure
+    }
+  }
+
+  private abortOpencodeSessionAsync(sessionId: string): void {
+    if (!sessionId) return;
+    try {
+      const bin = this.getOpenCodeBinaryPath();
+      const proc = this.spawnBinary(bin, ['api', 'POST', `/session/${sessionId}/abort`], {
+        stdio: 'ignore',
+        windowsHide: true,
+      });
+      this.utilityProcesses.add(proc);
+      const timer = setTimeout(() => {
+        this.utilityProcesses.delete(proc);
+        killProcessTree(proc);
+      }, 3000);
+      proc.on('close', () => {
+        clearTimeout(timer);
+        this.utilityProcesses.delete(proc);
+      });
+      proc.on('error', () => {
+        clearTimeout(timer);
+        this.utilityProcesses.delete(proc);
+      });
+    } catch {
+      // ignore abort dispatch failure
+    }
+  }
+
   async checkOpencodeHealth(): Promise<{ available: boolean; version: string; binaryPath: string }> {
     const bin = this.getOpenCodeBinaryPath();
     return new Promise((resolve) => {
@@ -108,14 +162,17 @@ export class OpenCodeBridge {
           stdio: ['ignore', 'pipe', 'pipe'],
           windowsHide: true,
         });
+        this.utilityProcesses.add(child);
         let out = '';
         const timer = setTimeout(() => {
-          try { child.kill(); } catch {}
+          this.utilityProcesses.delete(child);
+          killProcessTree(child);
           resolve({ available: false, version: 'timeout', binaryPath: bin });
         }, 5000);
         child.stdout?.on('data', (d) => (out += d.toString()));
         child.on('close', (code) => {
           clearTimeout(timer);
+          this.utilityProcesses.delete(child);
           resolve({
             available: code === 0,
             version: out.trim() || 'unknown',
@@ -124,6 +181,7 @@ export class OpenCodeBridge {
         });
         child.on('error', () => {
           clearTimeout(timer);
+          this.utilityProcesses.delete(child);
           resolve({ available: false, version: 'not found', binaryPath: bin });
         });
       } catch {
@@ -142,14 +200,17 @@ export class OpenCodeBridge {
           stdio: ['ignore', 'pipe', 'pipe'],
           windowsHide: true,
         });
+        this.utilityProcesses.add(child);
         let out = '';
         const timer = setTimeout(() => {
-          try { child.kill(); } catch {}
+          this.utilityProcesses.delete(child);
+          killProcessTree(child);
           resolve([]);
         }, 6000);
         child.stdout?.on('data', (d) => (out += d.toString()));
         child.on('close', () => {
           clearTimeout(timer);
+          this.utilityProcesses.delete(child);
           const lines = out
             .split(/\r?\n/)
             .map((l) => l.trim())
@@ -158,6 +219,7 @@ export class OpenCodeBridge {
         });
         child.on('error', () => {
           clearTimeout(timer);
+          this.utilityProcesses.delete(child);
           resolve([]);
         });
       } catch {
@@ -216,11 +278,54 @@ export class OpenCodeBridge {
     }
     const child = this.activeChildProcesses.get(conversationId);
     if (child) {
-      try {
-        child.kill('SIGTERM');
-      } catch {}
+      killProcessTree(child);
       this.activeChildProcesses.delete(conversationId);
     }
+    const sid = this.activeOpencodeSessions.get(conversationId);
+    if (sid) {
+      this.activeOpencodeSessions.delete(conversationId);
+      this.abortOpencodeSessionAsync(sid);
+    }
+    if (this.activeAbortControllers.size === 0) {
+      this.harness.killAllActiveCommands();
+    }
+  }
+
+  shutdownAll(): void {
+    const hadActiveCliRun =
+      this.activeChildProcesses.size > 0 || this.activeOpencodeSessions.size > 0;
+    const bin = this.getOpenCodeBinaryPath();
+
+    for (const [, sid] of this.activeOpencodeSessions) {
+      if (sid) {
+        this.spawnBinarySync(bin, ['api', 'POST', `/session/${sid}/abort`], 1500);
+      }
+    }
+
+    for (const [, ctrl] of this.activeAbortControllers) {
+      try {
+        ctrl.abort();
+      } catch {}
+    }
+    this.activeAbortControllers.clear();
+
+    for (const [, child] of this.activeChildProcesses) {
+      killProcessTree(child);
+    }
+    this.activeChildProcesses.clear();
+
+    for (const proc of this.utilityProcesses) {
+      killProcessTree(proc);
+    }
+    this.utilityProcesses.clear();
+
+    this.activeOpencodeSessions.clear();
+
+    if (hadActiveCliRun) {
+      this.spawnBinarySync(bin, ['service', 'stop'], 2500);
+    }
+
+    this.harness.killAllActiveCommands();
   }
 
   private buildSystemPrompt(payload: SendMessagePayload): string {
@@ -326,6 +431,7 @@ export class OpenCodeBridge {
     } finally {
       this.activeAbortControllers.delete(payload.conversationId);
       this.activeChildProcesses.delete(payload.conversationId);
+      this.activeOpencodeSessions.delete(payload.conversationId);
     }
   }
 
@@ -384,6 +490,7 @@ export class OpenCodeBridge {
     }
     if (payload.opencodeSessionId) {
       args.push('--session', payload.opencodeSessionId);
+      this.activeOpencodeSessions.set(payload.conversationId, payload.opencodeSessionId);
     }
     args.push(promptText);
 
@@ -399,9 +506,7 @@ export class OpenCodeBridge {
       this.activeChildProcesses.set(payload.conversationId, child);
 
       const onAbort = () => {
-        try {
-          child.kill('SIGTERM');
-        } catch {}
+        killProcessTree(child);
       };
       signal.addEventListener('abort', onAbort, { once: true });
 
@@ -416,11 +521,13 @@ export class OpenCodeBridge {
         try {
           const ev = JSON.parse(line);
           if (ev.sessionID || ev.sessionId) {
+            const resolvedSessionId = String(ev.sessionID || ev.sessionId);
+            this.activeOpencodeSessions.set(payload.conversationId, resolvedSessionId);
             emit({
               conversationId: payload.conversationId,
               messageId: payload.messageId,
               type: 'opencode-session',
-              sessionId: ev.sessionID || ev.sessionId,
+              sessionId: resolvedSessionId,
             });
           }
 
@@ -1417,10 +1524,12 @@ export class OpenCodeBridge {
           ['run', '--format', 'json', '--model', cliModel, prompt],
           { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true }
         );
+        this.utilityProcesses.add(child);
         let buf = '';
         let collected = '';
         const timer = setTimeout(() => {
-          try { child.kill(); } catch {}
+          this.utilityProcesses.delete(child);
+          killProcessTree(child);
           resolve(collected.trim());
         }, 20000);
         child.stdout?.on('data', (d: Buffer) => {
@@ -1441,10 +1550,12 @@ export class OpenCodeBridge {
         });
         child.on('close', () => {
           clearTimeout(timer);
+          this.utilityProcesses.delete(child);
           resolve(collected.trim());
         });
         child.on('error', () => {
           clearTimeout(timer);
+          this.utilityProcesses.delete(child);
           resolve('');
         });
       } catch {
