@@ -26,6 +26,7 @@ export const SAFE_READONLY_TOOLS = new Set([
   'manage_tasks',
   'delegate_subagent',
   'browser_read_page',
+  'render_canvas',
 ]);
 
 export const HARNESS_TOOL_DEFINITIONS = [
@@ -245,6 +246,40 @@ export const HARNESS_TOOL_DEFINITIONS = [
       required: ['selector', 'text'],
     },
   },
+  {
+    name: 'render_canvas',
+    description:
+      'Render one or more interactive HTML, React (TSX/JSX), SVG, or Mermaid UI artboards side-by-side on the OpenGravity Stitch Design Canvas.',
+    input_schema: {
+      type: 'object',
+      properties: {
+        frames: {
+          type: 'array',
+          description: 'List of self-contained UI frames/screens to display side-by-side',
+          items: {
+            type: 'object',
+            properties: {
+              identifier: { type: 'string', description: 'Unique screen identifier, e.g. login-screen' },
+              title: { type: 'string', description: 'Human-readable artboard title' },
+              type: {
+                type: 'string',
+                enum: ['html', 'react', 'svg', 'mermaid'],
+                description: 'Artboard markup type',
+              },
+              viewport: {
+                type: 'string',
+                enum: ['desktop', 'tablet', 'mobile', 'square'],
+                description: 'Target viewport size preset',
+              },
+              content: { type: 'string', description: 'Complete self-contained HTML/React/SVG/Mermaid source' },
+            },
+            required: ['identifier', 'title', 'type', 'content'],
+          },
+        },
+      },
+      required: ['frames'],
+    },
+  },
 ];
 
 function normalizeForComparison(p: string): string {
@@ -442,6 +477,16 @@ export class HarnessEngine {
               ? 'Captured active screen snapshot and attached image to context.'
               : 'No screen source available.',
             imageDataUrl: dataUrl || undefined,
+          };
+        }
+
+        case 'render_canvas': {
+          const count = Array.isArray(args.frames) ? args.frames.length : 0;
+          return {
+            success: count > 0,
+            output: count > 0
+              ? `Rendered ${count} frame(s) on the OpenGravity Stitch Design Canvas.`
+              : 'No frames provided to render_canvas.',
           };
         }
 

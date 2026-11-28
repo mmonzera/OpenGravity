@@ -15,6 +15,7 @@ import {
   TerminalSquare,
   Columns2,
   Volume2,
+  LayoutGrid,
 } from 'lucide-react';
 
 export interface ComposerPopupItem {
@@ -75,6 +76,8 @@ export const MentionSlashPopup: React.FC<MentionSlashPopupProps> = ({
         return <Columns2 className="h-3.5 w-3.5 text-claude-textMuted" />;
       case 'cmd-voice':
         return <Volume2 className="h-3.5 w-3.5 text-claude-accent" />;
+      case 'cmd-canvas':
+        return <LayoutGrid className="h-3.5 w-3.5 text-claude-accent" />;
       default:
         return <Sparkles className="h-3.5 w-3.5 text-claude-textMuted" />;
     }

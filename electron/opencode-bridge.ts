@@ -36,7 +36,14 @@ export interface SendMessagePayload {
   messages: Array<{
     role: 'user' | 'assistant' | 'system';
     content: string;
-    attachments?: Array<{ name: string; mimeType: string; dataUrl?: string; textContent?: string }>;
+    attachments?: Array<{
+      id?: string;
+      name: string;
+      mimeType: string;
+      dataUrl?: string;
+      textContent?: string;
+      path?: string;
+    }>;
   }>;
   projectId?: string;
   opencodeSessionId?: string;
@@ -88,8 +95,103 @@ export class OpenCodeBridge {
   getOpenCodeBinaryPath(): string {
     const settings = this.storage.getSettings();
     const configured = settings?.opencodeBinaryPath;
-    if (configured && fs.existsSync(configured)) return configured;
+    if (configured && fs.existsSync(configured)) {
+      if (
+        process.platform === 'win32' &&
+        (configured.toLowerCase().endsWith('.cmd') || configured.toLowerCase().endsWith('.bat'))
+      ) {
+        const directExe = path.join(
+          path.dirname(configured),
+          'node_modules',
+          '@opencode',
+          'cli',
+          'bin',
+          'opencode.exe'
+        );
+        if (fs.existsSync(directExe)) return directExe;
+      }
+      return configured;
+    }
     return getDefaultOpenCodeBinary();
+  }
+
+  private materializeAttachmentFiles(
+    attachments:
+      | Array<{
+          id?: string;
+          name: string;
+          mimeType: string;
+          dataUrl?: string;
+          textContent?: string;
+          path?: string;
+        }>
+      | undefined
+  ): { filePaths: string[]; inlineSvgTexts: Array<{ name: string; content: string }> } {
+    const filePaths: string[] = [];
+    const inlineSvgTexts: Array<{ name: string; content: string }> = [];
+    if (!attachments || attachments.length === 0) {
+      return { filePaths, inlineSvgTexts };
+    }
+
+    const attachDir = path.join(os.homedir(), '.opengravity', 'attachments');
+    try {
+      fs.mkdirSync(attachDir, { recursive: true });
+      const cutoff = Date.now() - 48 * 3600 * 1000;
+      for (const entry of fs.readdirSync(attachDir)) {
+        try {
+          const fp = path.join(attachDir, entry);
+          if (fs.statSync(fp).mtimeMs < cutoff) fs.unlinkSync(fp);
+        } catch {}
+      }
+    } catch {}
+
+    const mimeToExt = (mime: string, name: string): string => {
+      const m = (mime || '').toLowerCase();
+      if (m.includes('jpeg') || m.includes('jpg')) return 'jpg';
+      if (m.includes('webp')) return 'webp';
+      if (m.includes('gif')) return 'gif';
+      if (m.includes('svg')) return 'svg';
+      if (m.includes('png')) return 'png';
+      const rawExt = path.extname(name || '').replace(/^\./, '').toLowerCase();
+      return /^[a-z0-9]{1,6}$/.test(rawExt) ? rawExt : 'png';
+    };
+
+    attachments.forEach((att, idx) => {
+      if (!att) return;
+      const mime = (att.mimeType || '').toLowerCase();
+      if ((mime === 'image/svg+xml' || att.name?.toLowerCase().endsWith('.svg')) && att.dataUrl) {
+        const match = String(att.dataUrl).match(/^data:[^;]+;base64,(.+)$/);
+        if (match) {
+          try {
+            const svgXml = Buffer.from(match[1], 'base64').toString('utf-8');
+            inlineSvgTexts.push({ name: att.name || `vector-${idx}.svg`, content: svgXml });
+            return;
+          } catch {}
+        }
+      }
+      if (att.path && fs.existsSync(att.path) && !att.textContent) {
+        filePaths.push(att.path);
+        return;
+      }
+      if (att.dataUrl) {
+        const match = String(att.dataUrl).match(/^data:([^;]+);base64,(.+)$/);
+        if (match) {
+          try {
+            const ext = mimeToExt(match[1] || att.mimeType, att.name);
+            const safeBase =
+              (att.name || 'image')
+                .replace(/\.[^.]+$/, '')
+                .replace(/[^a-zA-Z0-9_-]+/g, '-')
+                .slice(0, 40) || 'image';
+            const outPath = path.join(attachDir, `${Date.now()}-${idx}-${safeBase}.${ext}`);
+            fs.writeFileSync(outPath, Buffer.from(match[2], 'base64'));
+            filePaths.push(outPath);
+          } catch {}
+        }
+      }
+    });
+
+    return { filePaths, inlineSvgTexts };
   }
 
   private spawnBinary(bin: string, args: string[], opts: any): ChildProcess {
@@ -487,7 +589,12 @@ export class OpenCodeBridge {
     const lastUser = [...payload.messages].reverse().find((m) => m.role === 'user');
     if (!lastUser) throw new Error('No user message found');
 
-    let promptText = lastUser.content;
+    const rawUserText =
+      lastUser.content?.trim() || 'Please inspect and respond to the attached image/file(s).';
+
+    let promptText = rawUserText;
+    const attachmentsToMaterialize: NonNullable<typeof lastUser.attachments> = [];
+
     if (!payload.opencodeSessionId) {
       const sysPrompt = this.buildSystemPrompt(payload);
       // Include up to 24 messages (capped at ~24k chars) instead of only 6
@@ -498,22 +605,39 @@ export class OpenCodeBridge {
         if (histText.length + entry.length > 24000) break;
         histText = entry + (histText ? '\n\n' + histText : '');
       }
+      const earlierUsersWithImgs = historySlice
+        .filter((m) => m.role === 'user' && m.attachments?.length)
+        .slice(-3);
+      for (const hm of earlierUsersWithImgs) {
+        attachmentsToMaterialize.push(...(hm.attachments || []));
+      }
       promptText = [
         `<system_context>\n${sysPrompt}\n</system_context>`,
         histText ? `<recent_history>\n${histText}\n</recent_history>` : '',
-        lastUser.content,
+        rawUserText,
       ]
         .filter(Boolean)
         .join('\n\n');
     }
 
     if (lastUser.attachments?.length) {
+      attachmentsToMaterialize.push(...lastUser.attachments);
       const textAtts = lastUser.attachments
         .filter((a) => a.textContent)
         .map((a) => `<attached_file name="${a.name}">\n${a.textContent}\n</attached_file>`);
       if (textAtts.length) {
         promptText += '\n\n' + textAtts.join('\n\n');
       }
+    }
+
+    const { filePaths: attachedFiles, inlineSvgTexts } =
+      this.materializeAttachmentFiles(attachmentsToMaterialize);
+    if (inlineSvgTexts.length > 0) {
+      promptText +=
+        '\n\n' +
+        inlineSvgTexts
+          .map((s) => `<attached_file name="${s.name}">\n${s.content}\n</attached_file>`)
+          .join('\n\n');
     }
 
     if (payload.researchMode) {
@@ -532,6 +656,9 @@ export class OpenCodeBridge {
     if (payload.opencodeSessionId) {
       args.push('--session', payload.opencodeSessionId);
       this.activeOpencodeSessions.set(payload.conversationId, payload.opencodeSessionId);
+    }
+    for (const fp of attachedFiles) {
+      args.push('--file', fp);
     }
     args.push(promptText);
 
@@ -839,12 +966,22 @@ export class OpenCodeBridge {
       { role: 'system', content: systemPrompt },
       ...payload.messages.map((m) => {
         if (m.attachments?.some((a) => a.dataUrl || a.textContent)) {
-          const contentParts: any[] = [{ type: 'text', text: m.content }];
+          const contentParts: any[] = [
+            {
+              type: 'text',
+              text: m.content?.trim() || 'Please inspect and respond to the attached image/file(s).',
+            },
+          ];
           for (const att of m.attachments) {
-            if (att.dataUrl) {
-              contentParts.push({ type: 'image_url', image_url: { url: att.dataUrl } });
-            } else if (att.textContent) {
+            const mime = (att.mimeType || '').toLowerCase();
+            if (att.textContent) {
               contentParts.push({ type: 'text', text: `\n[File: ${att.name}]\n${att.textContent}` });
+            } else if ((mime === 'image/svg+xml' || att.name?.toLowerCase().endsWith('.svg')) && att.dataUrl) {
+              const match = String(att.dataUrl).match(/^data:[^;]+;base64,(.+)$/);
+              const svgXml = match ? Buffer.from(match[1], 'base64').toString('utf-8') : att.dataUrl;
+              contentParts.push({ type: 'text', text: `\n[Attached SVG: ${att.name}]\n${svgXml}` });
+            } else if (att.dataUrl) {
+              contentParts.push({ type: 'image_url', image_url: { url: att.dataUrl } });
             }
           }
           return { role: m.role, content: contentParts };

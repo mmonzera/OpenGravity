@@ -151,7 +151,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           onClick={onNewChat}
           className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-xs font-medium text-claude-text transition hover:bg-claude-surfaceHover"
         >
-          <Plus className="h-4 w-4 shrink-0 rounded-full bg-claude-accent p-0.5 text-white" />
+          <Plus className="og-brand-gradient h-4 w-4 shrink-0 rounded-full p-0.5 text-white shadow-sm" />
           <span>New chat</span>
           <span className="ml-auto text-[11px] text-claude-textMuted">Ctrl+N</span>
         </button>
@@ -216,7 +216,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <span>Skills</span>
           </span>
           {skillsCount > 0 && (
-            <span className="rounded bg-claude-surface px-1.5 py-0.5 text-[10px] text-claude-textMuted">
+            <span className="font-mono text-[10px] text-claude-textMuted">
               {skillsCount}
             </span>
           )}

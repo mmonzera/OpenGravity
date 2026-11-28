@@ -60,8 +60,11 @@ export interface ToolCallItem {
 
 export interface ArtifactItem {
   id: string;
+  identifier?: string;
   title: string;
   type: 'html' | 'react' | 'svg' | 'mermaid' | 'markdown' | 'code';
+  viewport?: 'desktop' | 'tablet' | 'mobile' | 'square' | 'auto';
+  sourceFile?: string;
   language?: string;
   content: string;
   version: number;

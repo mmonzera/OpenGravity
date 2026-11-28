@@ -40,18 +40,36 @@ description: Systematic code review for bugs, edge cases, security risks, and ma
   {
     name: 'ui-artifact-design',
     description:
-      'Design and build polished interactive React or HTML UI artifacts with clean typography, spacing, and responsiveness.',
+      'Design and build polished interactive React or HTML UI artifacts on the Stitch Canvas & Split Preview with lucide-react icons, responsive viewports, and realistic data.',
     instructions: `---
 name: ui-artifact-design
-description: Design and build polished interactive React or HTML UI artifacts with clean typography, spacing, and responsiveness.
+description: Design and build polished interactive React or HTML UI artifacts on the Stitch Canvas & Split Preview with lucide-react icons, responsive viewports, and realistic data.
 ---
 
-# UI Artifact Design Workflow
+# UI Artifact & Stitch Canvas Workflow
 
 1. Clarify the core user workflow and primary visual hierarchy before writing markup.
-2. Choose a cohesive palette with strong text contrast and deliberate spacing.
-3. Wrap the complete self-contained implementation inside an \`<antArtifact>\` tag (\`application/vnd.ant.react\` or \`text/html\`).
-4. Ensure interactive controls have clear hover/focus states, realistic sample data, and zero placeholder stubs.
+2. Choose a cohesive palette with strong text contrast, deliberate spacing, and Google Fonts / Tailwind utilities.
+3. Wrap self-contained implementations in \`<antArtifact identifier="..." type="application/vnd.ant.react" title="..." viewport="desktop">\` (or \`text/html\`, \`viewport="mobile"\` / \`"tablet"\` / \`"square"\`). You may import icons from \`lucide-react\` and motion/charts from \`framer-motion\` or \`recharts\`.
+4. When generating multi-screen flows or 2-3 design options, emit multiple \`<antArtifact>\` blocks with distinct \`identifier\` values so they lay out side-by-side on the Infinite Design Canvas.
+5. Ensure interactive controls have clear hover/focus states, realistic sample data, and zero placeholder stubs.
+`,
+  },
+  {
+    name: 'stitch-design-canvas',
+    description:
+      'Generate multi-screen UI flows, responsive device trios, or visual design variations side-by-side on OpenGravity Stitch Canvas.',
+    instructions: `---
+name: stitch-design-canvas
+description: Generate multi-screen UI flows, responsive device trios, or visual design variations side-by-side on OpenGravity Stitch Canvas.
+---
+
+# Stitch Design Canvas Studio
+
+1. When exploring a UI direction or multi-step product flow, design 2 to 4 cohesive screens or distinct aesthetic variants.
+2. Output each screen/variant as its own \`<antArtifact identifier="screen-slug" type="application/vnd.ant.react" title="Screen Name" viewport="desktop">\` (or \`viewport="mobile"\` for 390px mobile UI) — or invoke \`render_canvas\`.
+3. Keep typography, spacing scale, and interactive states consistent across flow screens, or deliberately contrast palettes/layouts when presenting style options.
+4. When refining an element from a Point-to-Edit request, reuse the exact same \`identifier\` so the Canvas updates cleanly in place.
 `,
   },
   {

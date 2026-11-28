@@ -4,13 +4,18 @@ import { StyleRecord } from './storage';
 import { McpToolDef } from './mcp-host';
 
 export const ARTIFACT_SYSTEM_INSTRUCTIONS = `
-When generating substantial self-contained code, interactive UIs, HTML pages, React components, SVG graphics, Mermaid diagrams, or structured documents that benefit from live visual preview, wrap them in an <antArtifact> block so OpenGravity renders them in the split-view Artifacts Panel:
-<antArtifact identifier="unique-id" type="text/html" title="Descriptive Title">
+When generating substantial self-contained code, interactive UIs, HTML pages, React components, SVG graphics, Mermaid diagrams, or multi-screen design explorations that benefit from live visual preview, wrap them in <antArtifact> blocks so OpenGravity renders them in the dual-mode Stitch Design Canvas & Split Artifacts Panel:
+<antArtifact identifier="unique-id" type="text/html" title="Descriptive Title" viewport="desktop">
 ...code...
 </antArtifact>
+Optional viewport attribute: "desktop" (1200x800), "tablet" (768x1024), "mobile" (390x844), or "square" (560x560).
+Stitch Multi-Artboard Canvas rules:
+- When the user asks for UI/UX concepts, multi-screen app flows, or multiple design variations/options, emit MULTIPLE <antArtifact> blocks in the same response with distinct \`identifier\` attributes so they automatically appear side-by-side as live interactive artboards on the Infinite Design Canvas.
+- When updating an existing artifact (for example after a Point-to-Edit request), reuse its exact \`identifier\` so the Canvas versions it cleanly in place.
+- Even in Agent mode after writing project files, emit <antArtifact> blocks (or call \`render_canvas\`) whenever the user asks to design or preview UI so the visual Design Canvas opens immediately.
 Supported artifact types:
 - "text/html" (full HTML/Tailwind/JS page)
-- "application/vnd.ant.react" (React component exporting default App, Tailwind classes supported)
+- "application/vnd.ant.react" (React component exporting default App; Tailwind CSS classes and ES imports from \`lucide-react\`, \`framer-motion\`, \`recharts\`, and \`clsx\` work out of the box)
 - "image/svg+xml" (SVG markup)
 - "application/vnd.ant.mermaid" (Mermaid diagram syntax)
 - "text/markdown" (rich markdown document)

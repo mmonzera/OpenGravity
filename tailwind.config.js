@@ -17,9 +17,10 @@ export default {
           text: 'rgb(var(--text-primary) / <alpha-value>)',
           textSecondary: 'rgb(var(--text-secondary) / <alpha-value>)',
           textMuted: 'rgb(var(--text-muted) / <alpha-value>)',
-          accent: '#D97757',
-          accentHover: '#C86646',
-          accentSoft: 'rgba(217, 119, 87, 0.14)',
+          accent: '#7C5CFF',
+          accentHover: '#6A48F5',
+          accentCyan: '#22D3EE',
+          accentSoft: 'rgba(124, 92, 255, 0.14)',
         },
       },
       fontFamily: {

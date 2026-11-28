@@ -77,7 +77,7 @@ function createMainWindow() {
           trafficLightPosition: { x: 14, y: 14 },
         }
       : {}),
-    backgroundColor: '#262624',
+    backgroundColor: '#0D0F17',
     icon: appIcon,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -89,6 +89,11 @@ function createMainWindow() {
   });
 
   loadAppWindow(mainWindow);
+
+  mainWindow.webContents.on('did-finish-load', () => {
+    mainWindow?.webContents.setVisualZoomLevelLimits(1, 1).catch(() => {});
+    mainWindow?.webContents.setZoomFactor(1);
+  });
 
   mainWindow.on('close', (e) => {
     if (!isQuitting && storage?.getSettings()?.minimizeToTray) {
@@ -422,7 +427,7 @@ function registerIpcHandlers() {
   table { border-collapse: collapse; width: 100%; margin: 10px 0; font-size: 11.5px; }
   th, td { border: 1px solid #d1d5db; padding: 6px 8px; text-align: left; }
   th { background: #f3f4f6; }
-  blockquote { border-left: 3px solid #d97757; margin: 8px 0; padding-left: 10px; color: #4b5563; }
+  blockquote { border-left: 3px solid #7C5CFF; margin: 8px 0; padding-left: 10px; color: #4b5563; }
 </style>
 </head>
 <body>${htmlBody}</body>

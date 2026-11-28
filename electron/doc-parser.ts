@@ -124,6 +124,20 @@ export async function parseFileFromBuffer(
   const ext = path.extname(name).toLowerCase();
   const size = buffer.length;
 
+  if (ext === '.svg' || mimeHint === 'image/svg+xml') {
+    const capped = capText(buffer.toString('utf-8'));
+    return {
+      id: makeId('svg'),
+      name,
+      path: filePath,
+      size,
+      mimeType: 'image/svg+xml',
+      dataUrl: `data:image/svg+xml;base64,${buffer.toString('base64')}`,
+      textContent: capped.text,
+      docMeta: { format: 'SVG', truncated: capped.truncated },
+    };
+  }
+
   if (IMAGE_EXTS.has(ext) || mimeHint?.startsWith('image/')) {
     const mime =
       mimeHint && mimeHint.startsWith('image/')

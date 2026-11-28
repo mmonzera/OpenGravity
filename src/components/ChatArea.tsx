@@ -39,7 +39,11 @@ import {
   ThinkingLevel,
 } from '../types';
 import { AgentActivityGroup } from './ToolCallCard';
-import { extractArtifactsFromText } from '../utils/artifactParser';
+import {
+  applyArtifactOverrides,
+  extractArtifactsFromText,
+  extractArtifactsFromToolCalls,
+} from '../utils/artifactParser';
 import { getSiblingInfo } from '../utils/conversationTree';
 import { deriveLiveFocus } from '../utils/toolSummary';
 import { MessageActions } from './MessageActions';
@@ -67,11 +71,13 @@ export type SlashActionName =
   | 'browser'
   | 'sandbox'
   | 'split'
-  | 'voice';
+  | 'voice'
+  | 'canvas';
 
 interface ChatAreaProps {
   threadMessages: ChatMessage[];
   allMessages: ChatMessage[];
+  conversationArtifacts?: ArtifactItem[];
   models: ModelOption[];
   selectedModel: string;
   onSelectModel: (modelId: string) => void;
@@ -408,6 +414,17 @@ const ComposerBox: React.FC<ComposerBoxProps> = ({
     );
   }, [models, modelQuery]);
 
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    if (!input) {
+      el.style.height = '';
+    } else {
+      el.style.height = 'auto';
+      el.style.height = `${Math.min(el.scrollHeight, 220)}px`;
+    }
+  }, [input]);
+
   // Detect active /slash or @mention token at the end of input
   const triggerMatch = useMemo(() => {
     if (popupDismissed) return null;
@@ -438,6 +455,7 @@ const ComposerBox: React.FC<ComposerBoxProps> = ({
 
     if (triggerMatch.mode === 'slash') {
       const cmds: ComposerPopupItem[] = [
+        { id: 'cmd-canvas', kind: 'command', label: '/canvas', description: 'Toggle Stitch Design Canvas & Artifacts', badge: 'UI' },
         { id: 'cmd-research', kind: 'command', label: '/research', description: 'Toggle Deep Research Mode', badge: 'Mode' },
         { id: 'cmd-browser', kind: 'command', label: '/browser', description: 'Toggle Embedded Browser Pane', badge: 'Web' },
         { id: 'cmd-sandbox', kind: 'command', label: '/sandbox', description: 'Open Code Execution Sandbox', badge: 'Run' },
@@ -528,6 +546,7 @@ const ComposerBox: React.FC<ComposerBoxProps> = ({
         'cmd-sandbox': 'sandbox',
         'cmd-split': 'split',
         'cmd-voice': 'voice',
+        'cmd-canvas': 'canvas',
       };
       const act = actionMap[item.id];
       if (act) onRunSlashAction(act);
@@ -588,28 +607,78 @@ const ComposerBox: React.FC<ComposerBoxProps> = ({
     }
   };
 
-  const handlePaste = async (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
-    const items = Array.from(e.clipboardData?.items || []);
-    const imgItem = items.find((i) => i.type.startsWith('image/'));
-    if (!imgItem) return;
-    const file = imgItem.getAsFile();
-    if (!file) return;
-    e.preventDefault();
-    const dataUrl = await new Promise<string>((resolve) => {
+  const readClipboardImageFile = async (
+    file: File
+  ): Promise<{ dataUrl: string; mimeType: string; ext: string; textContent?: string }> => {
+    const rawType = (file.type || 'image/png').toLowerCase();
+    const rawDataUrl = await new Promise<string>((resolve) => {
       const reader = new FileReader();
       reader.onload = () => resolve(String(reader.result || ''));
       reader.readAsDataURL(file);
     });
-    setAttachments((prev) => [
-      ...prev,
-      {
-        id: `paste-${Date.now()}`,
-        name: `pasted-image-${Date.now()}.png`,
-        mimeType: file.type || 'image/png',
-        size: file.size,
-        dataUrl,
-      },
-    ]);
+
+    if (rawType === 'image/svg+xml') {
+      const textContent = await file.text().catch(() => undefined);
+      return { dataUrl: rawDataUrl, mimeType: 'image/svg+xml', ext: 'svg', textContent };
+    }
+
+    if (['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(rawType)) {
+      const ext = rawType === 'image/jpeg' ? 'jpg' : rawType.split('/')[1] || 'png';
+      return { dataUrl: rawDataUrl, mimeType: rawType, ext };
+    }
+
+    // Normalize BMP or uncommon clipboard bitmaps to PNG so all vision models accept it
+    try {
+      const pngDataUrl = await new Promise<string>((resolve, reject) => {
+        const img = new Image();
+        img.onload = () => {
+          const canvas = document.createElement('canvas');
+          canvas.width = img.naturalWidth || img.width || 1;
+          canvas.height = img.naturalHeight || img.height || 1;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) return reject(new Error('Canvas context unavailable'));
+          ctx.drawImage(img, 0, 0);
+          resolve(canvas.toDataURL('image/png'));
+        };
+        img.onerror = () => reject(new Error('Failed decoding clipboard image'));
+        img.src = rawDataUrl;
+      });
+      return { dataUrl: pngDataUrl, mimeType: 'image/png', ext: 'png' };
+    } catch {
+      return { dataUrl: rawDataUrl, mimeType: rawType, ext: 'png' };
+    }
+  };
+
+  const handlePaste = async (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const items = Array.from(e.clipboardData?.items || []);
+    const imgItems = items.filter((i) => i.kind === 'file' && i.type.startsWith('image/'));
+    if (imgItems.length > 0) {
+      e.preventDefault();
+      const added: AttachmentItem[] = [];
+      for (let i = 0; i < imgItems.length; i++) {
+        const file = imgItems[i].getAsFile();
+        if (!file) continue;
+        const normalized = await readClipboardImageFile(file);
+        const ts = Date.now();
+        added.push({
+          id: `paste-${ts}-${i}`,
+          name: file.name || `pasted-image-${ts}-${i}.${normalized.ext}`,
+          mimeType: normalized.mimeType,
+          size: file.size || normalized.dataUrl.length,
+          dataUrl: normalized.dataUrl,
+          textContent: normalized.textContent,
+        });
+      }
+      if (added.length > 0) {
+        setAttachments((prev) => [...prev, ...added]);
+      }
+      return;
+    }
+
+    if (e.clipboardData?.files && e.clipboardData.files.length > 0) {
+      e.preventDefault();
+      await readDroppedFiles(e.clipboardData.files);
+    }
   };
 
   return (
@@ -626,10 +695,10 @@ const ComposerBox: React.FC<ComposerBoxProps> = ({
           readDroppedFiles(e.dataTransfer.files);
         }
       }}
-      className={`composer-shadow relative w-full rounded-composer border bg-claude-input transition duration-150 ${
+      className={`composer-shadow relative w-full rounded-[22px] border bg-claude-input transition duration-150 ${
         isDragging
           ? 'border-claude-accent ring-2 ring-claude-accent/30'
-          : 'border-claude-borderStrong focus-within:border-claude-accent/60'
+          : 'border-claude-borderStrong focus-within:border-claude-accent/45'
       }`}
     >
       {isDragging && (
@@ -844,8 +913,8 @@ const ComposerBox: React.FC<ComposerBoxProps> = ({
         <div className="flex items-center gap-1.5">
           {/* Context Token Meter + Compact */}
           {estimatedTokens > 0 && (
-            <div className="hidden items-center gap-1.5 rounded-lg border border-claude-border bg-claude-bg/50 px-2 py-1 text-[10px] text-claude-textMuted md:flex">
-              <div className="h-1.5 w-10 overflow-hidden rounded-full bg-claude-surface">
+            <div className="hidden items-center gap-1.5 px-1.5 py-1 text-[11px] text-claude-textMuted md:flex">
+              <div className="h-1 w-10 overflow-hidden rounded-full bg-claude-surface">
                 <div
                   className={`h-full transition-all ${
                     contextPct >= 85
@@ -857,7 +926,7 @@ const ComposerBox: React.FC<ComposerBoxProps> = ({
                   style={{ width: `${contextPct}%` }}
                 />
               </div>
-              <span className="font-mono">
+              <span className="font-mono text-[10.5px]">
                 {estimatedTokens >= 1000
                   ? `${(estimatedTokens / 1000).toFixed(1)}k`
                   : estimatedTokens}
@@ -869,7 +938,7 @@ const ComposerBox: React.FC<ComposerBoxProps> = ({
                   disabled={isCompacting}
                   onClick={onCompactChat}
                   aria-label="Compact conversation context"
-                  className="ml-0.5 inline-flex items-center gap-0.5 rounded bg-claude-surface px-1.5 py-0.5 text-[10px] font-medium text-claude-accent hover:bg-claude-surfaceHover disabled:opacity-50"
+                  className="ml-0.5 inline-flex items-center gap-0.5 rounded-md px-1.5 py-0.5 text-[10px] font-medium text-claude-accent transition hover:bg-claude-accentSoft disabled:opacity-50"
                 >
                   <Minimize2 className="h-2.5 w-2.5" />
                   {isCompacting ? '...' : 'Compact'}
@@ -962,10 +1031,10 @@ const ComposerBox: React.FC<ComposerBoxProps> = ({
             disabled={isTranscribing}
             onClick={toggleVoiceDictation}
             aria-label={isRecording ? 'Stop voice dictation' : 'Start voice dictation'}
-            className={`agy-press flex h-8 w-8 items-center justify-center rounded-full border transition ${
+            className={`agy-press flex h-8 w-8 items-center justify-center rounded-full transition ${
               isRecording
-                ? 'animate-pulse border-red-400 bg-red-500/20 text-red-400'
-                : 'border-claude-border text-claude-textMuted hover:bg-claude-surfaceHover hover:text-claude-text'
+                ? 'animate-pulse bg-red-500/20 text-red-400 ring-1 ring-red-400/50'
+                : 'text-claude-textMuted hover:bg-claude-surfaceHover hover:text-claude-text'
             }`}
           >
             {isRecording ? <MicOff className="h-3.5 w-3.5" /> : <Mic className="h-3.5 w-3.5" />}
@@ -976,7 +1045,7 @@ const ComposerBox: React.FC<ComposerBoxProps> = ({
               type="button"
               onClick={onStop}
               aria-label="Stop generation"
-              className="agy-press flex h-8 w-8 items-center justify-center rounded-full bg-claude-accent text-white transition hover:bg-claude-accentHover"
+              className="agy-press og-brand-gradient flex h-8 w-8 items-center justify-center rounded-full text-white shadow-sm transition hover:opacity-95"
             >
               <Square className="h-3 w-3 fill-current" />
             </button>
@@ -986,7 +1055,7 @@ const ComposerBox: React.FC<ComposerBoxProps> = ({
               onClick={onSend}
               disabled={!input.trim() && attachments.length === 0}
               aria-label="Send message"
-              className="agy-press flex h-8 w-8 items-center justify-center rounded-full bg-claude-accent text-white transition hover:bg-claude-accentHover disabled:cursor-not-allowed disabled:opacity-40"
+              className="agy-press og-brand-gradient flex h-8 w-8 items-center justify-center rounded-full text-white shadow-sm transition hover:opacity-95 disabled:cursor-not-allowed disabled:opacity-35"
             >
               <ArrowUp className="h-4 w-4" />
             </button>
@@ -1000,6 +1069,7 @@ const ComposerBox: React.FC<ComposerBoxProps> = ({
 export const ChatArea: React.FC<ChatAreaProps> = ({
   threadMessages,
   allMessages,
+  conversationArtifacts,
   models,
   selectedModel,
   onSelectModel,
@@ -1056,10 +1126,13 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   const [editingMsgId, setEditingMsgId] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState('');
   const [showJumpButton, setShowJumpButton] = useState(false);
+  const [expandedUserMsgs, setExpandedUserMsgs] = useState<Record<string, boolean>>({});
 
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
   const userScrolledUpRef = useRef(false);
+  const programmaticScrollUntilRef = useRef(0);
+  const lastScrollTopRef = useRef(0);
 
   useEffect(() => {
     if (draftAppendText) {
@@ -1089,20 +1162,54 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     return Math.ceil(chars / 4);
   }, [threadMessages, input, attachments]);
 
+  const scrollToBottom = (smooth = false) => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    programmaticScrollUntilRef.current = Date.now() + (smooth ? 550 : 200);
+    userScrolledUpRef.current = false;
+    setShowJumpButton(false);
+    if (smooth) {
+      el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+    } else {
+      el.scrollTop = el.scrollHeight;
+    }
+  };
+
   const handleScroll = () => {
     const el = scrollContainerRef.current;
     if (!el) return;
-    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-    const isAway = distanceFromBottom > 120;
-    userScrolledUpRef.current = isAway;
-    setShowJumpButton(isAway);
+    const curTop = el.scrollTop;
+    const prevTop = lastScrollTopRef.current;
+    lastScrollTopRef.current = curTop;
+    const distanceFromBottom = el.scrollHeight - curTop - el.clientHeight;
+
+    if (distanceFromBottom <= 80) {
+      userScrolledUpRef.current = false;
+      setShowJumpButton(false);
+      return;
+    }
+
+    if (Date.now() < programmaticScrollUntilRef.current) {
+      return;
+    }
+
+    if (curTop < prevTop - 4 || (!isStreaming && distanceFromBottom > 220)) {
+      userScrolledUpRef.current = true;
+      setShowJumpButton(distanceFromBottom > 220);
+    }
   };
 
   useEffect(() => {
     if (!userScrolledUpRef.current) {
-      bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+      const id = window.requestAnimationFrame(() => scrollToBottom(false));
+      return () => window.cancelAnimationFrame(id);
     }
-  }, [threadMessages.length, threadMessages[threadMessages.length - 1]?.content]);
+  }, [
+    threadMessages.length,
+    threadMessages[threadMessages.length - 1]?.content,
+    threadMessages[threadMessages.length - 1]?.thinking,
+    threadMessages[threadMessages.length - 1]?.toolCalls?.length,
+  ]);
 
   useEffect(() => {
     if (!isStreaming) return;
@@ -1116,26 +1223,44 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   }, [isStreaming, onStopStreaming]);
 
   const parsedMessages = useMemo(() => {
-    const allArtifacts: ArtifactItem[] = [];
+    const rawArtifacts: ArtifactItem[] = [];
     const mapped = threadMessages.map((msg) => {
       if (msg.role !== 'assistant') {
         return { msg, cleanMarkdown: msg.content, artifacts: [] as ArtifactItem[] };
       }
-      const parsed = extractArtifactsFromText(msg.content, msg.id, allArtifacts);
-      allArtifacts.push(...parsed.artifacts);
-      return { msg, ...parsed };
+      const parsed = extractArtifactsFromText(msg.content, msg.id, rawArtifacts);
+      rawArtifacts.push(...parsed.artifacts);
+      const toolArts = extractArtifactsFromToolCalls(msg.toolCalls, msg.id, rawArtifacts);
+      rawArtifacts.push(...toolArts);
+
+      let combinedMarkdown = parsed.cleanMarkdown;
+      if (toolArts.length > 0) {
+        const extraMarkers = toolArts
+          .map(
+            (art) =>
+              `\n\n:::artifact[${art.id}|${art.title}|${art.type}|${
+                art.isStreaming ? 'streaming' : 'done'
+              }|${art.lineCount || 0}]:::\n\n`
+          )
+          .join('');
+        combinedMarkdown = `${combinedMarkdown}${extraMarkers}`;
+      }
+      const msgArts = applyArtifactOverrides(
+        [...parsed.artifacts, ...toolArts],
+        conversationArtifacts
+      );
+      return { msg, cleanMarkdown: combinedMarkdown, artifacts: msgArts };
     });
+    const allArtifacts = applyArtifactOverrides(rawArtifacts, conversationArtifacts);
     return { mapped, allArtifacts };
-  }, [threadMessages]);
+  }, [threadMessages, conversationArtifacts]);
 
   const lastArtifactSignature = parsedMessages.allArtifacts
-    .map((a) => `${a.id}:${a.content.length}`)
+    .map((a) => `${a.id}:v${a.version}:${a.content.length}`)
     .join('|');
 
   useEffect(() => {
-    if (parsedMessages.allArtifacts.length > 0) {
-      onSyncArtifacts(parsedMessages.allArtifacts);
-    }
+    onSyncArtifacts(parsedMessages.allArtifacts);
   }, [lastArtifactSignature]);
 
   const greeting = useMemo(() => {
@@ -1153,10 +1278,10 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
 
   const handleSubmit = () => {
     if ((!input.trim() && attachments.length === 0) || isStreaming) return;
-    userScrolledUpRef.current = false;
     onSendMessage(input.trim(), attachments);
     setInput('');
     setAttachments([]);
+    window.requestAnimationFrame(() => scrollToBottom(false));
   };
 
   const handleAttachFiles = async () => {
@@ -1213,10 +1338,10 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
             key={`${id}-${idx}`}
             type="button"
             onClick={() => onOpenArtifact(id)}
-            className={`agy-press my-2.5 flex w-full max-w-md flex-col gap-2 rounded-xl border px-3.5 py-2.5 text-left transition ${
+            className={`agy-press my-4 flex w-full max-w-md flex-col gap-2 rounded-2xl border px-4 py-3 text-left transition ${
               isArtStreaming
                 ? 'agy-card-sweep border-claude-accent/45 bg-claude-surface'
-                : 'border-claude-border bg-claude-surface hover:border-claude-accent/60 hover:bg-claude-surfaceHover'
+                : 'border-claude-border bg-claude-surface/55 hover:border-claude-accent/50 hover:bg-claude-surface'
             }`}
           >
             <div className="flex w-full items-center justify-between gap-3">
@@ -1369,10 +1494,10 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                   key={chip.id}
                   type="button"
                   onClick={() => setSelectedCategory(isSelected ? null : chip.id)}
-                  className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs transition ${
+                  className={`inline-flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs transition ${
                     isSelected
-                      ? 'border-claude-accent bg-claude-accentSoft font-medium text-claude-accent'
-                      : 'border-claude-border bg-claude-surface/70 text-claude-textSecondary hover:bg-claude-surfaceHover hover:text-claude-text'
+                      ? 'border-claude-accent/50 bg-claude-accentSoft font-medium text-claude-accent'
+                      : 'border-claude-border bg-claude-surface/45 text-claude-textSecondary hover:bg-claude-surfaceHover hover:text-claude-text'
                   }`}
                 >
                   <Icon className="h-3.5 w-3.5" />
@@ -1416,21 +1541,28 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
 
   return (
     <div className="relative flex min-w-0 min-h-0 flex-1 flex-col bg-claude-bg">
-      {/* Message Stream */}
-      <div
-        ref={scrollContainerRef}
-        onScroll={handleScroll}
-        className="min-h-0 flex-1 overflow-y-auto px-4 py-6 sm:px-6"
-      >
-        <div className="mx-auto max-w-[760px] space-y-6 pb-4">
-          {parsedMessages.mapped.map(({ msg, cleanMarkdown, artifacts }) => {
-            const branchInfo = getSiblingInfo(allMessages, msg.id);
-            const isEditing = editingMsgId === msg.id;
+      {/* Message Stream + Non-Overlapping Scroll Jump Button */}
+      <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+        <div
+          ref={scrollContainerRef}
+          onScroll={handleScroll}
+          className="min-h-0 flex-1 overflow-y-auto px-4 py-6 sm:px-6"
+        >
+          <div className="mx-auto max-w-[760px] space-y-8 pb-10 pt-2">
+            {parsedMessages.mapped.map(({ msg, cleanMarkdown, artifacts }) => {
+              const branchInfo = getSiblingInfo(allMessages, msg.id);
+              const isEditing = editingMsgId === msg.id;
 
-            if (msg.role === 'user') {
-              return (
-                <div key={msg.id} className="group">
-                  <div className="rounded-xl bg-claude-surface px-4 py-3 text-[15px] text-claude-text">
+              if (msg.role === 'user') {
+                return (
+                  <div key={msg.id} className="group">
+                    <div
+                      className={
+                        isEditing
+                          ? 'w-full rounded-2xl border border-claude-borderStrong bg-claude-surface p-4 text-[15px] text-claude-text'
+                          : 'ml-auto w-fit max-w-[82%] rounded-2xl bg-claude-surface px-4 py-2.5 text-[15px] text-claude-text shadow-sm'
+                      }
+                    >
                     {msg.attachments && msg.attachments.length > 0 && (
                       <div className="mb-2 flex flex-wrap gap-2">
                         {msg.attachments.map((att) =>
@@ -1502,11 +1634,40 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                           </button>
                         </div>
                       </div>
-                    ) : (
-                      <div className="whitespace-pre-wrap break-words leading-relaxed">
-                        {msg.content}
-                      </div>
-                    )}
+                    ) : (() => {
+                      const rawUser = msg.content || '';
+                      const isLongPrompt =
+                        rawUser.length > 650 || rawUser.split(/\r?\n/).length > 12;
+                      const isExpanded = Boolean(expandedUserMsgs[msg.id]);
+                      return (
+                        <div>
+                          <div
+                            className={`relative whitespace-pre-wrap break-words leading-relaxed ${
+                              isLongPrompt && !isExpanded ? 'max-h-[200px] overflow-hidden' : ''
+                            }`}
+                          >
+                            {rawUser}
+                            {isLongPrompt && !isExpanded && (
+                              <div className="pointer-events-none absolute inset-x-0 bottom-0 h-12 bg-gradient-to-t from-claude-surface via-claude-surface/80 to-transparent" />
+                            )}
+                          </div>
+                          {isLongPrompt && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExpandedUserMsgs((prev) => ({
+                                  ...prev,
+                                  [msg.id]: !prev[msg.id],
+                                }))
+                              }
+                              className="mt-1.5 text-[11px] font-medium text-claude-accent hover:underline"
+                            >
+                              {isExpanded ? 'Show less' : 'Show full prompt'}
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })()}
                   </div>
 
                   {!isEditing && (
@@ -1527,38 +1688,49 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
             const isLatestAssistant = msg.id === lastAssistantId;
             const msgStreamingArtTitle =
               artifacts.find((a) => a.isStreaming)?.title || null;
+            const showTasks = isLatestAssistant && activeTasks && activeTasks.length > 0;
+            const hasTrace = Boolean(
+              msg.isStreaming ||
+                showTasks ||
+                msg.thinking ||
+                (msg.toolCalls && msg.toolCalls.length > 0)
+            );
 
             return (
-              <div key={msg.id} className="group min-w-0 space-y-2 overflow-hidden">
-                {msg.isStreaming && (
-                  <AgentWorkingHeader
-                    message={msg}
-                    streamingArtifactTitle={msgStreamingArtTitle}
-                  />
-                )}
+              <div key={msg.id} className="group min-w-0 space-y-3 overflow-hidden">
+                {hasTrace && (
+                  <div className="mb-1 space-y-0.5">
+                    {msg.isStreaming && (
+                      <AgentWorkingHeader
+                        message={msg}
+                        streamingArtifactTitle={msgStreamingArtTitle}
+                      />
+                    )}
 
-                {isLatestAssistant && activeTasks && activeTasks.length > 0 && (
-                  <InlineStepsCard
-                    tasks={activeTasks}
-                    isStreaming={Boolean(msg.isStreaming)}
-                  />
-                )}
+                    {showTasks && (
+                      <InlineStepsCard
+                        tasks={activeTasks!}
+                        isStreaming={Boolean(msg.isStreaming)}
+                      />
+                    )}
 
-                {msg.thinking && (
-                  <ThinkingBlock
-                    thinking={msg.thinking}
-                    isStreaming={Boolean(msg.isStreaming)}
-                    hasContentYet={Boolean(msg.content.trim())}
-                    durationMs={msg.thinkingDurationMs}
-                  />
-                )}
+                    {msg.thinking && (
+                      <ThinkingBlock
+                        thinking={msg.thinking}
+                        isStreaming={Boolean(msg.isStreaming)}
+                        hasContentYet={Boolean(msg.content.trim())}
+                        durationMs={msg.thinkingDurationMs}
+                      />
+                    )}
 
-                {msg.toolCalls && msg.toolCalls.length > 0 && (
-                  <AgentActivityGroup
-                    toolCalls={msg.toolCalls}
-                    isStreaming={Boolean(msg.isStreaming)}
-                    onDecision={onToolDecision}
-                  />
+                    {msg.toolCalls && msg.toolCalls.length > 0 && (
+                      <AgentActivityGroup
+                        toolCalls={msg.toolCalls}
+                        isStreaming={Boolean(msg.isStreaming)}
+                        onDecision={onToolDecision}
+                      />
+                    )}
+                  </div>
                 )}
 
                 <div className="min-w-0">
@@ -1594,25 +1766,22 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
               </div>
             );
           })}
-          <div ref={bottomRef} />
+            <div ref={bottomRef} />
+          </div>
         </div>
-      </div>
 
-      {showJumpButton && (
-        <button
-          type="button"
-          onClick={() => {
-            userScrolledUpRef.current = false;
-            setShowJumpButton(false);
-            bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
-          }}
-          aria-label="Jump to latest message"
-          className="absolute bottom-28 left-1/2 z-30 flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-claude-borderStrong bg-claude-surface px-3 py-1.5 text-xs font-medium text-claude-text shadow-lg transition hover:bg-claude-surfaceHover"
-        >
-          <ArrowDown className="h-3.5 w-3.5 text-claude-accent" />
-          Jump to latest
-        </button>
-      )}
+        {showJumpButton && (
+          <button
+            type="button"
+            onClick={() => scrollToBottom(true)}
+            aria-label="Jump to latest message"
+            className="absolute bottom-3 left-1/2 z-30 flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-claude-borderStrong bg-claude-surface/95 px-3.5 py-1.5 text-xs font-medium text-claude-text shadow-xl backdrop-blur transition hover:bg-claude-surfaceHover"
+          >
+            <ArrowDown className="h-3.5 w-3.5 text-claude-accent" />
+            Jump to latest
+          </button>
+        )}
+      </div>
 
       {/* Bottom Floating Composer */}
       <div className="shrink-0 px-4 pb-4 pt-1 sm:px-6">

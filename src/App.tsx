@@ -903,28 +903,27 @@ const MainWorkspace: React.FC = () => {
   };
 
   const handleUpdateArtifact = (artifactId: string, newContent: string) => {
+    const existingArt = artifacts.find((a) => a.id === artifactId);
+    const updatedArt: ArtifactItem | null = existingArt
+      ? { ...existingArt, content: newContent, version: existingArt.version + 1 }
+      : null;
+
     setArtifacts((prev) =>
       prev.map((a) =>
         a.id === artifactId ? { ...a, content: newContent, version: a.version + 1 } : a
       )
     );
-    if (activeConversation) {
+    if (activeConversation && updatedArt) {
       const next = conversations.map((c) => {
         if (c.id !== activeConversation.id) return c;
+        const currentOverrides = c.artifacts || [];
+        const hasOverride = currentOverrides.some((a) => a.id === artifactId);
+        const nextOverrides = hasOverride
+          ? currentOverrides.map((a) => (a.id === artifactId ? updatedArt : a))
+          : [...currentOverrides, updatedArt];
         return {
           ...c,
-          messages: c.messages.map((m) =>
-            m.artifacts?.some((a) => a.id === artifactId)
-              ? {
-                  ...m,
-                  artifacts: m.artifacts.map((a) =>
-                    a.id === artifactId
-                      ? { ...a, content: newContent, version: a.version + 1 }
-                      : a
-                  ),
-                }
-              : m
-          ),
+          artifacts: nextOverrides,
           updatedAt: Date.now(),
         };
       });
@@ -1052,6 +1051,9 @@ const MainWorkspace: React.FC = () => {
           pushToast({ kind: 'info', title: next ? 'Voice Mode enabled (auto-read replies)' : 'Voice Mode off' });
           return next;
         });
+        break;
+      case 'canvas':
+        setShowArtifactPanel((v) => !v);
         break;
     }
   };
@@ -1390,10 +1392,10 @@ const MainWorkspace: React.FC = () => {
               type="button"
               onClick={() => setSplitSessionOpen((v) => !v)}
               aria-label="Toggle split session chat"
-              className={`mr-1 inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
+              className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium transition ${
                 splitSessionOpen
-                  ? 'border-claude-accent bg-claude-accentSoft text-claude-accent'
-                  : 'border-claude-border bg-claude-surface text-claude-textSecondary hover:text-claude-text'
+                  ? 'bg-claude-accentSoft text-claude-accent'
+                  : 'text-claude-textMuted hover:bg-claude-surfaceHover/70 hover:text-claude-text'
               }`}
             >
               <Columns2 className="h-3.5 w-3.5" />
@@ -1404,10 +1406,10 @@ const MainWorkspace: React.FC = () => {
               type="button"
               onClick={() => setShowBrowserPane((v) => !v)}
               aria-label="Toggle embedded browser pane"
-              className={`mr-1 inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
+              className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium transition ${
                 showBrowserPane
-                  ? 'border-claude-accent bg-claude-accentSoft text-claude-accent'
-                  : 'border-claude-border bg-claude-surface text-claude-textSecondary hover:text-claude-text'
+                  ? 'bg-claude-accentSoft text-claude-accent'
+                  : 'text-claude-textMuted hover:bg-claude-surfaceHover/70 hover:text-claude-text'
               }`}
             >
               <Globe className="h-3.5 w-3.5" />
@@ -1421,7 +1423,7 @@ const MainWorkspace: React.FC = () => {
                 setShowSandboxModal(true);
               }}
               aria-label="Open code execution sandbox"
-              className="mr-1 inline-flex items-center gap-1.5 rounded-lg border border-claude-border bg-claude-surface px-2.5 py-1 text-xs font-medium text-claude-textSecondary transition hover:text-claude-text"
+              className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium text-claude-textMuted transition hover:bg-claude-surfaceHover/70 hover:text-claude-text"
             >
               <TerminalSquare className="h-3.5 w-3.5" />
               <span className="hidden lg:inline">Sandbox</span>
@@ -1431,10 +1433,10 @@ const MainWorkspace: React.FC = () => {
               type="button"
               onClick={() => setVoiceMode((v) => !v)}
               aria-label="Toggle voice auto-read mode"
-              className={`mr-1 inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-xs transition ${
+              className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs transition ${
                 voiceMode
-                  ? 'border-claude-accent bg-claude-accentSoft text-claude-accent'
-                  : 'border-claude-border bg-claude-surface text-claude-textMuted hover:text-claude-text'
+                  ? 'bg-claude-accentSoft text-claude-accent'
+                  : 'text-claude-textMuted hover:bg-claude-surfaceHover/70 hover:text-claude-text'
               }`}
             >
               <Volume2 className="h-3.5 w-3.5" />
@@ -1445,10 +1447,10 @@ const MainWorkspace: React.FC = () => {
                 type="button"
                 onClick={() => setShowCoworkPanel((v) => !v)}
                 aria-label="Toggle Cowork tasks panel"
-                className={`mr-1 inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
+                className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium transition ${
                   showCoworkPanel
-                    ? 'border-claude-accent bg-claude-accentSoft text-claude-accent'
-                    : 'border-claude-border bg-claude-surface text-claude-textSecondary hover:text-claude-text'
+                    ? 'bg-claude-accentSoft text-claude-accent'
+                    : 'text-claude-textMuted hover:bg-claude-surfaceHover/70 hover:text-claude-text'
                 }`}
               >
                 <ListChecks className="h-3.5 w-3.5" />
@@ -1459,21 +1461,22 @@ const MainWorkspace: React.FC = () => {
               </button>
             )}
 
-            {artifacts.length > 0 && (
-              <button
-                type="button"
-                onClick={() => setShowArtifactPanel((v) => !v)}
-                aria-label="Toggle artifacts panel"
-                className={`mr-2 inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
-                  showArtifactPanel
-                    ? 'border-claude-accent bg-claude-accentSoft text-claude-accent'
-                    : 'border-claude-border bg-claude-surface text-claude-textSecondary hover:text-claude-text'
-                }`}
-              >
-                <Layers className="h-3.5 w-3.5" />
-                Artifacts ({artifacts.length})
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={() => setShowArtifactPanel((v) => !v)}
+              aria-label="Toggle Design Canvas & Artifacts panel"
+              className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium transition ${
+                showArtifactPanel
+                  ? 'bg-claude-accentSoft text-claude-accent'
+                  : 'text-claude-textMuted hover:bg-claude-surfaceHover/70 hover:text-claude-text'
+              }`}
+            >
+              <Layers className="h-3.5 w-3.5" />
+              <span>Canvas</span>
+              {artifacts.length > 0 && <span>({artifacts.length})</span>}
+            </button>
+
+            {!isMac && <div className="mx-1.5 h-4 w-px bg-claude-border" />}
 
             {!isMac && (
               <>
@@ -1511,6 +1514,7 @@ const MainWorkspace: React.FC = () => {
           <ChatArea
             threadMessages={activeThread}
             allMessages={activeConversation?.messages || []}
+            conversationArtifacts={activeConversation?.artifacts}
             models={models}
             selectedModel={selectedModel}
             onSelectModel={setSelectedModel}
@@ -1590,9 +1594,14 @@ const MainWorkspace: React.FC = () => {
             }}
             onSyncArtifacts={(list) => {
               setArtifacts(list);
-              if (!activeArtifactId && list.length > 0) {
-                setActiveArtifactId(list[list.length - 1].id);
-                setShowArtifactPanel(true);
+              if (list.length > 0) {
+                const latestId = list[list.length - 1].id;
+                if (list.length > artifacts.length || !activeArtifactId || !list.some((a) => a.id === activeArtifactId)) {
+                  setActiveArtifactId(latestId);
+                  setShowArtifactPanel(true);
+                }
+              } else {
+                setActiveArtifactId(null);
               }
             }}
             onToolDecision={(toolCallId, decision) =>
@@ -1722,13 +1731,15 @@ const MainWorkspace: React.FC = () => {
             />
           )}
 
-          {showArtifactPanel && artifacts.length > 0 && (
+          {showArtifactPanel && (
             <ArtifactPanel
               artifacts={artifacts}
               activeArtifactId={activeArtifactId}
               activeModel={activeConversation?.model || selectedModel}
+              isStreaming={isStreaming}
               onSelectArtifact={setActiveArtifactId}
               onUpdateArtifact={handleUpdateArtifact}
+              onAskAi={(prompt) => handleSendMessage(prompt, [])}
               onRunInSandbox={(lang, code) => {
                 setSandboxInitial({ language: lang, code });
                 setShowSandboxModal(true);

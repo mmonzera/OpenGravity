@@ -17,6 +17,14 @@ import {
 import { ChatMessage, CoworkTaskItem } from '../types';
 import { deriveLiveFocus } from '../utils/toolSummary';
 
+function formatSecondsHuman(totalSec: number): string {
+  const rounded = Math.max(1, Math.round(totalSec));
+  if (rounded < 60) return `${rounded}s`;
+  const mins = Math.floor(rounded / 60);
+  const secs = rounded % 60;
+  return secs > 0 ? `${mins}m ${secs}s` : `${mins}m`;
+}
+
 export const ThinkingIndicator: React.FC<{ label?: string }> = ({ label = 'Thinking' }) => (
   <div className="inline-flex items-center gap-2 py-1 text-xs text-claude-textMuted">
     <span className="agy-orbit-ring flex h-5 w-5 items-center justify-center rounded-full bg-claude-accentSoft">
@@ -63,28 +71,30 @@ export const AgentWorkingHeader: React.FC<AgentWorkingHeaderProps> = ({
       ? Brain
       : Sparkles;
 
+  const isApproval = focus.phase === 'approval';
+
   return (
     <div
-      className={`agy-step-enter flex items-center justify-between gap-3 rounded-xl border px-3 py-2 text-xs ${
-        focus.phase === 'approval'
-          ? 'border-amber-500/40 bg-amber-500/10'
-          : 'agy-card-sweep border-claude-border bg-claude-surface/75'
+      className={`agy-step-enter flex items-center justify-between gap-3 text-xs ${
+        isApproval
+          ? 'rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2'
+          : 'px-1.5 py-1'
       }`}
     >
       <div className="flex min-w-0 items-center gap-2.5">
         <span
-          className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full ${
-            focus.phase === 'approval'
+          className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full ${
+            isApproval
               ? 'bg-amber-500/20 text-amber-400'
               : 'agy-orbit-ring bg-claude-accentSoft text-claude-accent'
           }`}
         >
-          <PhaseIcon className="h-3.5 w-3.5" />
+          <PhaseIcon className="h-3 w-3" />
         </span>
         <span
           key={focus.text}
           className={`agy-step-enter truncate font-medium ${
-            focus.phase === 'approval' ? 'text-amber-300' : 'agy-shimmer-text'
+            isApproval ? 'text-amber-300' : 'agy-shimmer-text'
           }`}
         >
           {focus.text}
@@ -95,7 +105,7 @@ export const AgentWorkingHeader: React.FC<AgentWorkingHeaderProps> = ({
         {actionCount > 0 && (
           <span
             key={actionCount}
-            className="agy-pop rounded-full border border-claude-border bg-claude-bg/60 px-2 py-0.5 text-[10px] font-medium text-claude-textSecondary"
+            className="agy-pop text-[11px] font-medium text-claude-textMuted"
           >
             {actionCount} {actionCount === 1 ? 'action' : 'actions'}
           </span>
@@ -123,12 +133,12 @@ export const InlineStepsCard: React.FC<InlineStepsCardProps> = ({ tasks, isStrea
   const allDone = doneCount === tasks.length;
 
   return (
-    <div className="agy-step-enter overflow-hidden rounded-xl border border-claude-border bg-claude-surface/65">
+    <div className="agy-step-enter my-1 border-l-2 border-claude-accent/40 pl-3 py-1">
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
         aria-label="Toggle execution steps"
-        className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs transition hover:bg-claude-surfaceHover/60"
+        className="flex w-full items-center justify-between gap-2 rounded-lg px-1.5 py-1 text-left text-xs transition hover:bg-claude-surfaceHover/45"
       >
         <div className="flex min-w-0 items-center gap-2">
           <ListChecks className={`h-3.5 w-3.5 shrink-0 ${allDone ? 'text-emerald-400' : 'text-claude-accent'}`} />
@@ -142,13 +152,13 @@ export const InlineStepsCard: React.FC<InlineStepsCardProps> = ({ tasks, isStrea
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
-          <div className="hidden h-1.5 w-14 overflow-hidden rounded-full bg-claude-bg sm:block">
+          <div className="hidden h-1 w-14 overflow-hidden rounded-full bg-claude-surface sm:block">
             <div
               className={`h-full transition-all duration-300 ${allDone ? 'bg-emerald-400' : 'bg-claude-accent'}`}
               style={{ width: `${pct}%` }}
             />
           </div>
-          <span className="rounded-full bg-claude-bg/70 px-2 py-0.5 font-mono text-[10px] tabular-nums text-claude-textMuted">
+          <span className="font-mono text-[10px] tabular-nums text-claude-textMuted">
             {doneCount}/{tasks.length}
           </span>
           <ChevronDown
@@ -159,7 +169,7 @@ export const InlineStepsCard: React.FC<InlineStepsCardProps> = ({ tasks, isStrea
 
       <div className={`agy-accordion-grid ${open ? 'open' : ''}`}>
         <div className="agy-accordion-inner">
-          <div className="space-y-1 border-t border-claude-border px-3 py-2 text-xs">
+          <div className="mt-1 space-y-1 pl-2 pr-1 py-1 text-xs">
             {tasks.map((t) => {
               const Icon =
                 t.status === 'done'
@@ -252,10 +262,10 @@ export const ThinkingBlock: React.FC<ThinkingBlockProps> = ({
     return trimmed ? trimmed.split(/\s+/).length : 0;
   }, [thinking]);
 
-  const secs = durationMs
-    ? Math.max(1, Math.round(durationMs / 1000))
+  const durationText = durationMs
+    ? formatSecondsHuman(durationMs / 1000)
     : isActivelyThinking
-    ? (liveMs / 1000).toFixed(1)
+    ? `${(liveMs / 1000).toFixed(1)}s`
     : null;
 
   const handleCopy = async (e: React.MouseEvent) => {
@@ -266,22 +276,21 @@ export const ThinkingBlock: React.FC<ThinkingBlockProps> = ({
   };
 
   return (
-    <div
-      className={`my-1.5 overflow-hidden rounded-xl border transition-colors ${
-        isActivelyThinking
-          ? 'agy-card-sweep border-claude-accent/35 bg-claude-surface/75'
-          : 'border-claude-border bg-claude-surface/55'
-      }`}
-    >
+    <div className="my-0.5">
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
         aria-label="Toggle thinking process"
-        className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs transition hover:bg-claude-surfaceHover/70"
+        className="group/think flex w-full items-center justify-between gap-2 rounded-lg px-1.5 py-1 text-left text-xs transition hover:bg-claude-surfaceHover/45"
       >
         <div className="flex min-w-0 flex-1 items-center gap-2">
+          <ChevronDown
+            className={`h-3.5 w-3.5 shrink-0 text-claude-textMuted transition-transform duration-200 ${
+              open ? 'rotate-0' : '-rotate-90'
+            }`}
+          />
           <Brain
-            className={`h-3.5 w-3.5 shrink-0 text-claude-accent ${
+            className={`h-3.5 w-3.5 shrink-0 text-claude-accent/85 ${
               isActivelyThinking ? 'animate-pulse' : ''
             }`}
           />
@@ -291,14 +300,14 @@ export const ThinkingBlock: React.FC<ThinkingBlockProps> = ({
             }`}
           >
             {isActivelyThinking
-              ? `Thinking${secs ? ` (${secs}s)` : '...'}`
-              : secs
-              ? `Thought for ${secs}s`
+              ? `Thinking${durationText ? ` (${durationText})` : '...'}`
+              : durationText
+              ? `Thought for ${durationText}`
               : 'Thought process'}
           </span>
 
           {!open && latestPreviewLine && (
-            <span className="min-w-0 truncate text-[11px] italic text-claude-textMuted">
+            <span className="min-w-0 truncate text-[11px] text-claude-textMuted/80">
               — {latestPreviewLine}
             </span>
           )}
@@ -306,7 +315,7 @@ export const ThinkingBlock: React.FC<ThinkingBlockProps> = ({
 
         <div className="flex shrink-0 items-center gap-1.5">
           {wordCount > 0 && (
-            <span className="hidden rounded bg-claude-bg/60 px-1.5 py-0.5 font-mono text-[10px] text-claude-textMuted sm:inline">
+            <span className="hidden font-mono text-[10px] text-claude-textMuted opacity-0 transition-opacity group-hover/think:opacity-100 sm:inline">
               {wordCount}w
             </span>
           )}
@@ -318,15 +327,10 @@ export const ThinkingBlock: React.FC<ThinkingBlockProps> = ({
             onKeyDown={(e) => {
               if (e.key === 'Enter' || e.key === ' ') handleCopy(e as any);
             }}
-            className="agy-press rounded p-1 text-claude-textMuted hover:bg-claude-surfaceHover hover:text-claude-text"
+            className="agy-press rounded p-1 text-claude-textMuted opacity-0 transition-opacity hover:bg-claude-surfaceHover hover:text-claude-text group-hover/think:opacity-100"
           >
             {copied ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
           </span>
-          <ChevronDown
-            className={`h-3.5 w-3.5 text-claude-textMuted transition-transform duration-200 ${
-              open ? 'rotate-180' : ''
-            }`}
-          />
         </div>
       </button>
 
@@ -334,11 +338,9 @@ export const ThinkingBlock: React.FC<ThinkingBlockProps> = ({
         <div className="agy-accordion-inner">
           <div
             ref={bodyRef}
-            className="max-h-60 overflow-y-auto border-t border-claude-border bg-claude-code/70 px-3 py-2.5"
+            className="ml-2 mt-1 mb-2 max-h-60 overflow-y-auto border-l-2 border-claude-accent/30 pl-3.5 font-mono text-[11px] leading-relaxed whitespace-pre-wrap text-claude-textSecondary"
           >
-            <div className="border-l-2 border-claude-accent/40 pl-3 font-mono text-[11px] leading-relaxed whitespace-pre-wrap text-claude-textSecondary">
-              {thinking}
-            </div>
+            {thinking}
           </div>
         </div>
       </div>
