@@ -1,4 +1,3 @@
-import { desktopCapturer } from 'electron';
 import { spawn } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -6,6 +5,7 @@ import * as path from 'path';
 export interface HarnessToolResult {
   success: boolean;
   output: string;
+  imageDataUrl?: string;
   diff?: {
     path: string;
     before?: string;
@@ -18,6 +18,9 @@ export const SAFE_READONLY_TOOLS = new Set([
   'list_directory',
   'search_files',
   'capture_screen',
+  'mcp_search_tools',
+  'load_skill',
+  'web_search',
 ]);
 
 export const HARNESS_TOOL_DEFINITIONS = [
@@ -94,7 +97,70 @@ export const HARNESS_TOOL_DEFINITIONS = [
       required: ['query'],
     },
   },
+  {
+    name: 'capture_screen',
+    description: 'Capture a screenshot of the active desktop display and inspect it visually.',
+    input_schema: {
+      type: 'object',
+      properties: {},
+    },
+  },
+  {
+    name: 'load_skill',
+    description:
+      'Load full instructions for a specialized skill from ~/.opengravity/skills before starting a matching task.',
+    input_schema: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', description: 'Exact skill name from <skills>' },
+      },
+      required: ['name'],
+    },
+  },
+  {
+    name: 'web_search',
+    description:
+      'Search the web for recent facts, documentation, or news. Returns numbered results for [n] citations.',
+    input_schema: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: 'Search query' },
+        max_results: { type: 'number', description: 'Maximum results (1-10, default 5)' },
+      },
+      required: ['query'],
+    },
+  },
+  {
+    name: 'web_fetch',
+    description:
+      'Fetch and extract readable Markdown/text from a public HTTP(S) URL. Refuses local/private IPs.',
+    input_schema: {
+      type: 'object',
+      properties: {
+        url: { type: 'string', description: 'Public http:// or https:// URL' },
+        extract: {
+          type: 'string',
+          enum: ['markdown', 'text'],
+          description: 'Extraction format (default markdown)',
+        },
+      },
+      required: ['url'],
+    },
+  },
 ];
+
+function normalizeForComparison(p: string): string {
+  const resolved = path.resolve(p);
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+export function isPathInsideWorkspace(targetPath: string, workspaceRoot: string): boolean {
+  const normTarget = normalizeForComparison(targetPath);
+  const normRoot = normalizeForComparison(workspaceRoot);
+  if (normTarget === normRoot) return true;
+  const rel = path.relative(normRoot, normTarget);
+  return Boolean(rel) && !rel.startsWith('..') && !path.isAbsolute(rel);
+}
 
 export class HarnessEngine {
   private pendingApprovals = new Map<
@@ -116,28 +182,65 @@ export class HarnessEngine {
     });
   }
 
-  private resolvePath(inputPath: string | undefined, workspaceRoot: string): string {
-    if (!inputPath || inputPath === '.') return workspaceRoot;
-    if (path.isAbsolute(inputPath)) return inputPath;
-    return path.resolve(workspaceRoot, inputPath);
+  resolvePath(
+    inputPath: string | undefined,
+    workspaceRoot: string
+  ): { resolved: string; insideWorkspace: boolean } {
+    const root = workspaceRoot && fs.existsSync(workspaceRoot) ? path.resolve(workspaceRoot) : process.cwd();
+    const resolved = !inputPath || inputPath === '.'
+      ? root
+      : path.isAbsolute(inputPath)
+      ? path.resolve(inputPath)
+      : path.resolve(root, inputPath);
+    return {
+      resolved,
+      insideWorkspace: isPathInsideWorkspace(resolved, root),
+    };
+  }
+
+  isOutsideWorkspaceCall(
+    toolName: string,
+    args: Record<string, any>,
+    workspaceRoot: string
+  ): boolean {
+    if (toolName === 'execute_command') {
+      if (!args?.cwd) return false;
+      return !this.resolvePath(String(args.cwd), workspaceRoot).insideWorkspace;
+    }
+    if (['read_file', 'write_file', 'edit_file', 'list_directory', 'search_files'].includes(toolName)) {
+      if (!args?.path) return false;
+      return !this.resolvePath(String(args.path), workspaceRoot).insideWorkspace;
+    }
+    return false;
   }
 
   async executeTool(
     toolName: string,
     args: Record<string, any>,
-    workspaceRoot: string
+    workspaceRoot: string,
+    allowOutsideWorkspace = false
   ): Promise<HarnessToolResult> {
-    const root = workspaceRoot && fs.existsSync(workspaceRoot) ? workspaceRoot : process.cwd();
+    const root = workspaceRoot && fs.existsSync(workspaceRoot) ? path.resolve(workspaceRoot) : process.cwd();
+
+    const checkPath = (rawPath: string | undefined): string => {
+      const { resolved, insideWorkspace } = this.resolvePath(rawPath, root);
+      if (!insideWorkspace && !allowOutsideWorkspace) {
+        throw new Error(
+          `Workspace jail: "${resolved}" is outside active workspace "${root}" and was not approved.`
+        );
+      }
+      return resolved;
+    };
 
     try {
       switch (toolName) {
         case 'execute_command': {
-          const cwd = this.resolvePath(args.cwd, root);
+          const cwd = checkPath(args.cwd);
           return await this.runPowerShell(String(args.command || ''), cwd);
         }
 
         case 'read_file': {
-          const target = this.resolvePath(args.path, root);
+          const target = checkPath(args.path);
           if (!fs.existsSync(target)) {
             return { success: false, output: `File not found: ${target}` };
           }
@@ -157,7 +260,7 @@ export class HarnessEngine {
         }
 
         case 'write_file': {
-          const target = this.resolvePath(args.path, root);
+          const target = checkPath(args.path);
           const before = fs.existsSync(target) ? fs.readFileSync(target, 'utf-8') : '';
           fs.mkdirSync(path.dirname(target), { recursive: true });
           const content = String(args.content ?? '');
@@ -170,7 +273,7 @@ export class HarnessEngine {
         }
 
         case 'edit_file': {
-          const target = this.resolvePath(args.path, root);
+          const target = checkPath(args.path);
           if (!fs.existsSync(target)) {
             return { success: false, output: `File not found: ${target}` };
           }
@@ -189,7 +292,7 @@ export class HarnessEngine {
         }
 
         case 'list_directory': {
-          const target = this.resolvePath(args.path, root);
+          const target = checkPath(args.path);
           if (!fs.existsSync(target)) {
             return { success: false, output: `Directory not found: ${target}` };
           }
@@ -202,7 +305,7 @@ export class HarnessEngine {
         }
 
         case 'search_files': {
-          const target = this.resolvePath(args.path, root);
+          const target = checkPath(args.path);
           const query = String(args.query || '');
           if (!query) return { success: false, output: 'Query cannot be empty' };
           const matches: string[] = [];
@@ -217,7 +320,10 @@ export class HarnessEngine {
           const dataUrl = await this.captureScreenDataUrl();
           return {
             success: Boolean(dataUrl),
-            output: dataUrl ? 'Captured active screen snapshot.' : 'No screen source available.',
+            output: dataUrl
+              ? 'Captured active screen snapshot and attached image to context.'
+              : 'No screen source available.',
+            imageDataUrl: dataUrl || undefined,
           };
         }
 
@@ -301,6 +407,10 @@ export class HarnessEngine {
 
   async captureScreenDataUrl(): Promise<string | null> {
     try {
+      // eslint-disable-next-line @typescript-eslint/no-var-requires
+      const electron = require('electron');
+      const desktopCapturer = electron?.desktopCapturer;
+      if (!desktopCapturer) return null;
       const sources = await desktopCapturer.getSources({
         types: ['screen'],
         thumbnailSize: { width: 1280, height: 720 },

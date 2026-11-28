@@ -48,14 +48,14 @@ export const ArtifactPanel: React.FC<ArtifactPanelProps> = ({
 <head>
 <meta charset="utf-8" />
 <script src="https://cdn.tailwindcss.com"></script>
-<style>body{font-family:Inter,system-ui,sans-serif;padding:20px;background:#ffffff;color:#18181b;}</style>
+<style>body{font-family:Inter,system-ui,sans-serif;padding:20px;background:#ffffff;color:#141413;}</style>
 </head>
 <body>${active.content}</body>
 </html>`;
     }
 
     if (active.type === 'svg') {
-      return `<!doctype html><html><body style="margin:0;display:flex;align-items:center;justify-content:center;min-height:100vh;background:#181817;">${active.content}</body></html>`;
+      return `<!doctype html><html><body style="margin:0;display:flex;align-items:center;justify-content:center;min-height:100vh;background:#262624;">${active.content}</body></html>`;
     }
 
     if (active.type === 'mermaid') {
@@ -68,7 +68,7 @@ export const ArtifactPanel: React.FC<ArtifactPanelProps> = ({
   mermaid.initialize({ startOnLoad: true, theme: 'dark' });
 </script>
 </head>
-<body style="margin:0;padding:24px;background:#191918;display:flex;justify-content:center;">
+<body style="margin:0;padding:24px;background:#262624;display:flex;justify-content:center;">
   <div class="mermaid">${escaped}</div>
 </body>
 </html>`;
@@ -132,12 +132,12 @@ ReactDOM.createRoot(document.getElementById('root')).render(React.createElement(
 
   return (
     <aside
-      className={`flex h-full min-w-0 shrink-0 flex-col border-l border-claude-border bg-claude-sidebar transition-all duration-200 ${
-        expanded ? 'w-[60%]' : 'w-[45%] min-w-[340px] max-w-[55%]'
+      className={`flex h-full min-w-0 shrink-0 flex-col border-l border-claude-border bg-claude-sidebar transition-all duration-150 ${
+        expanded ? 'w-[60%]' : 'w-[45%] min-w-[360px] max-w-[55%]'
       }`}
     >
       {/* Artifact Header */}
-      <div className="flex items-center justify-between border-b border-claude-border px-4 py-2.5">
+      <div className="flex items-center justify-between gap-2 border-b border-claude-border px-4 py-2.5">
         <div className="flex min-w-0 items-center gap-2.5">
           <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-claude-accentSoft text-claude-accent">
             <Layers className="h-4 w-4" />
@@ -147,20 +147,36 @@ ReactDOM.createRoot(document.getElementById('root')).render(React.createElement(
             <div className="flex items-center gap-2 text-[11px] text-claude-textMuted">
               <span className="uppercase">{active.type}</span>
               <span>•</span>
-              <span>v{active.version}</span>
+              {artifacts.length > 1 ? (
+                <select
+                  aria-label="Select artifact version"
+                  value={active.id}
+                  onChange={(e) => onSelectArtifact(e.target.value)}
+                  className="rounded border border-claude-border bg-claude-surface px-1.5 py-0.5 text-[10px] text-claude-text"
+                >
+                  {artifacts.map((art) => (
+                    <option key={art.id} value={art.id}>
+                      v{art.version} — {art.title}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <span>v{active.version}</span>
+              )}
             </div>
           </div>
         </div>
 
         <div className="flex items-center gap-1">
           {canVisualPreview && (
-            <div className="mr-2 flex rounded-lg border border-claude-border bg-claude-bg p-0.5">
+            <div className="mr-1.5 flex rounded-lg border border-claude-border bg-claude-bg p-0.5">
               <button
                 type="button"
                 onClick={() => setTab('preview')}
+                aria-label="Preview artifact"
                 className={`flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium transition ${
                   tab === 'preview'
-                    ? 'bg-claude-surface text-claude-text shadow-sm'
+                    ? 'bg-claude-surface text-claude-text'
                     : 'text-claude-textMuted hover:text-claude-text'
                 }`}
               >
@@ -170,9 +186,10 @@ ReactDOM.createRoot(document.getElementById('root')).render(React.createElement(
               <button
                 type="button"
                 onClick={() => setTab('code')}
+                aria-label="View artifact code"
                 className={`flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium transition ${
                   tab === 'code'
-                    ? 'bg-claude-surface text-claude-text shadow-sm'
+                    ? 'bg-claude-surface text-claude-text'
                     : 'text-claude-textMuted hover:text-claude-text'
                 }`}
               >
@@ -185,7 +202,7 @@ ReactDOM.createRoot(document.getElementById('root')).render(React.createElement(
           <button
             type="button"
             onClick={() => setReloadNonce((n) => n + 1)}
-            title="Reload preview"
+            aria-label="Reload preview"
             className="rounded-lg p-1.5 text-claude-textMuted hover:bg-claude-surfaceHover hover:text-claude-text"
           >
             <RefreshCw className="h-4 w-4" />
@@ -193,7 +210,7 @@ ReactDOM.createRoot(document.getElementById('root')).render(React.createElement(
           <button
             type="button"
             onClick={handleCopy}
-            title="Copy code"
+            aria-label="Copy artifact content"
             className="rounded-lg p-1.5 text-claude-textMuted hover:bg-claude-surfaceHover hover:text-claude-text"
           >
             {copied ? <Check className="h-4 w-4 text-emerald-400" /> : <Copy className="h-4 w-4" />}
@@ -201,7 +218,7 @@ ReactDOM.createRoot(document.getElementById('root')).render(React.createElement(
           <button
             type="button"
             onClick={handleDownload}
-            title="Save to disk"
+            aria-label="Download artifact"
             className="rounded-lg p-1.5 text-claude-textMuted hover:bg-claude-surfaceHover hover:text-claude-text"
           >
             <Download className="h-4 w-4" />
@@ -209,7 +226,7 @@ ReactDOM.createRoot(document.getElementById('root')).render(React.createElement(
           <button
             type="button"
             onClick={() => setExpanded((e) => !e)}
-            title="Toggle width"
+            aria-label="Toggle panel width"
             className="rounded-lg p-1.5 text-claude-textMuted hover:bg-claude-surfaceHover hover:text-claude-text"
           >
             {expanded ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
@@ -217,33 +234,13 @@ ReactDOM.createRoot(document.getElementById('root')).render(React.createElement(
           <button
             type="button"
             onClick={onClose}
-            title="Close panel"
+            aria-label="Close artifacts panel"
             className="rounded-lg p-1.5 text-claude-textMuted hover:bg-claude-surfaceHover hover:text-claude-text"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
       </div>
-
-      {/* Artifact Switcher Strip if multiple */}
-      {artifacts.length > 1 && (
-        <div className="flex items-center gap-1.5 overflow-x-auto border-b border-claude-border bg-claude-bg/40 px-3 py-1.5">
-          {artifacts.map((art) => (
-            <button
-              key={art.id}
-              type="button"
-              onClick={() => onSelectArtifact(art.id)}
-              className={`shrink-0 rounded-md px-2.5 py-1 text-xs transition ${
-                art.id === active.id
-                  ? 'bg-claude-accentSoft font-medium text-claude-accent'
-                  : 'text-claude-textMuted hover:bg-claude-surfaceHover hover:text-claude-text'
-              }`}
-            >
-              {art.title} (v{art.version})
-            </button>
-          ))}
-        </div>
-      )}
 
       {/* Body */}
       <div className="flex-1 overflow-auto bg-claude-bg">

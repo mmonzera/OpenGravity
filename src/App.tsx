@@ -1,5 +1,19 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { PanelLeftOpen, Minus, Square, X, Layers } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  PanelLeftOpen,
+  Minus,
+  Square,
+  X,
+  Layers,
+  ChevronDown,
+  Star,
+  Pencil,
+  Download,
+  Trash2,
+  EyeOff,
+  FolderKanban,
+  Sparkles,
+} from 'lucide-react';
 import {
   AgentMode,
   AppSettings,
@@ -8,17 +22,29 @@ import {
   ChatMessage,
   Conversation,
   McpServerConfig,
+  MemoryItem,
   ModelOption,
   Project,
+  SkillItem,
   StreamEvent,
+  StyleItem,
+  ThinkingLevel,
 } from './types';
 import { Sidebar } from './components/Sidebar';
 import { ChatArea } from './components/ChatArea';
 import { ArtifactPanel } from './components/ArtifactPanel';
 import { ProjectsModal } from './components/ProjectsModal';
 import { McpManagerModal } from './components/McpManagerModal';
-import { SettingsModal } from './components/SettingsModal';
+import { SettingsModal, SettingsTab } from './components/SettingsModal';
 import { SpotlightWindow } from './components/SpotlightWindow';
+import { CommandPalette } from './components/CommandPalette';
+import { ToastContainer, ToastItem } from './components/Toast';
+import {
+  exportConversationJson,
+  exportConversationMarkdown,
+  findLatestLeafUnder,
+  getActiveThread,
+} from './utils/conversationTree';
 
 export const App: React.FC = () => {
   if (window.location.hash === '#spotlight') {
@@ -36,6 +62,9 @@ const MainWorkspace: React.FC = () => {
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [models, setModels] = useState<ModelOption[]>([]);
   const [mcpServers, setMcpServers] = useState<McpServerConfig[]>([]);
+  const [memories, setMemories] = useState<MemoryItem[]>([]);
+  const [skills, setSkills] = useState<SkillItem[]>([]);
+  const [styles, setStyles] = useState<StyleItem[]>([]);
   const [opencodeHealth, setOpencodeHealth] = useState({
     available: false,
     version: 'checking...',
@@ -44,18 +73,56 @@ const MainWorkspace: React.FC = () => {
 
   const [selectedModel, setSelectedModel] = useState('opencode-go/gemini-4-argon');
   const [agentMode, setAgentMode] = useState<AgentMode>('harness-ask');
+  const [draftStyleId, setDraftStyleId] = useState('normal');
+  const [draftThinking, setDraftThinking] = useState<ThinkingLevel>('med');
+  const [draftWebEnabled, setDraftWebEnabled] = useState(false);
+  const [draftIncognito, setDraftIncognito] = useState(false);
 
   // Split Artifacts State
   const [artifacts, setArtifacts] = useState<ArtifactItem[]>([]);
   const [activeArtifactId, setActiveArtifactId] = useState<string | null>(null);
   const [showArtifactPanel, setShowArtifactPanel] = useState(false);
 
-  // Modals
+  // Modals & Overlays
   const [showProjectsModal, setShowProjectsModal] = useState(false);
   const [showMcpModal, setShowMcpModal] = useState(false);
   const [showSettingsModal, setShowSettingsModal] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>('general');
+  const [showCommandPalette, setShowCommandPalette] = useState(false);
+  const [showHeaderMenu, setShowHeaderMenu] = useState(false);
+  const [renamingHeader, setRenamingHeader] = useState(false);
+  const [headerRenameVal, setHeaderRenameVal] = useState('');
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
 
-  // Load initial data from Electron
+  const idleMemoryTimerRef = useRef<number | null>(null);
+  const extractedConvSignaturesRef = useRef<Map<string, number>>(new Map());
+  const thinkingStartTimesRef = useRef<Map<string, number>>(new Map());
+
+  const pushToast = (toast: Omit<ToastItem, 'id'>, autoDismissMs = 4500) => {
+    const id = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    setToasts((prev) => [...prev.slice(-3), { ...toast, id }]);
+    if (autoDismissMs > 0) {
+      window.setTimeout(() => {
+        setToasts((prev) => prev.filter((t) => t.id !== id));
+      }, autoDismissMs);
+    }
+  };
+
+  const refreshMemories = async () => {
+    const list = await window.openGravity.memoryList();
+    setMemories(list || []);
+  };
+  const refreshSkills = async () => {
+    const list = await window.openGravity.skillsList();
+    setSkills(list || []);
+  };
+  const refreshStyles = async () => {
+    const list = await window.openGravity.stylesList();
+    setStyles(list || []);
+  };
+
+  // Boot initial state
   useEffect(() => {
     const boot = async () => {
       const state = await window.openGravity.getInitialState();
@@ -64,18 +131,26 @@ const MainWorkspace: React.FC = () => {
       setSettings(state.settings);
       if (state.settings?.defaultModel) setSelectedModel(state.settings.defaultModel);
       if (state.settings?.defaultAgentMode) setAgentMode(state.settings.defaultAgentMode);
+      if (state.settings?.defaultStyleId) setDraftStyleId(state.settings.defaultStyleId);
+      if (state.settings?.defaultThinking) setDraftThinking(state.settings.defaultThinking);
       if (state.conversations?.length) {
         setActiveConversationId(state.conversations[0].id);
       }
 
-      const [health, modelList, mcpList] = await Promise.all([
+      const [health, modelList, mcpList, memList, skillList, styleList] = await Promise.all([
         window.openGravity.checkOpencodeHealth(),
         window.openGravity.listModels(),
         window.openGravity.mcpListServers(),
+        window.openGravity.memoryList(),
+        window.openGravity.skillsList(),
+        window.openGravity.stylesList(),
       ]);
       setOpencodeHealth(health);
       setModels(modelList);
       setMcpServers(mcpList);
+      setMemories(memList || []);
+      setSkills(skillList || []);
+      setStyles(styleList || []);
     };
     boot();
   }, []);
@@ -88,22 +163,34 @@ const MainWorkspace: React.FC = () => {
     root.classList.add(theme);
   }, [settings?.theme]);
 
-  // Global keyboard shortcuts (Ctrl+N)
+  // Global keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'n') {
+      const mod = e.ctrlKey || e.metaKey;
+      if (mod && e.key.toLowerCase() === 'n') {
         e.preventDefault();
         handleNewChat();
+      } else if (mod && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setShowCommandPalette((v) => !v);
+      } else if (mod && e.shiftKey && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        setSidebarCollapsed((v) => !v);
+      } else if (mod && e.key === ',') {
+        e.preventDefault();
+        setSettingsTab('general');
+        setShowSettingsModal(true);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
-  // Listen for streaming events from Electron Main
+  // Stream events listener
   useEffect(() => {
     const unsubStream = window.openGravity.onStreamEvent((ev: StreamEvent) => {
       setConversations((prev) => {
+        let finishedConv: Conversation | null = null;
         const updated = prev.map((conv) => {
           if (conv.id !== ev.conversationId) return conv;
           let nextSessionId = conv.opencodeSessionId;
@@ -117,7 +204,13 @@ const MainWorkspace: React.FC = () => {
               return { ...msg, content: msg.content + ev.delta };
             }
             if (ev.type === 'thinking-delta' && ev.delta) {
+              if (!thinkingStartTimesRef.current.has(msg.id)) {
+                thinkingStartTimesRef.current.set(msg.id, Date.now());
+              }
               return { ...msg, thinking: (msg.thinking || '') + ev.delta };
+            }
+            if (ev.type === 'citations' && ev.citations) {
+              return { ...msg, citations: ev.citations };
             }
             if (
               (ev.type === 'tool-call-start' ||
@@ -133,24 +226,37 @@ const MainWorkspace: React.FC = () => {
               return { ...msg, toolCalls: nextTools };
             }
             if (ev.type === 'done') {
-              return { ...msg, isStreaming: false };
+              const startT = thinkingStartTimesRef.current.get(msg.id);
+              thinkingStartTimesRef.current.delete(msg.id);
+              return {
+                ...msg,
+                isStreaming: false,
+                thinkingDurationMs: startT ? Date.now() - startT : msg.thinkingDurationMs,
+              };
             }
             if (ev.type === 'error') {
+              thinkingStartTimesRef.current.delete(msg.id);
               return { ...msg, isStreaming: false, error: ev.error };
             }
             return msg;
           });
 
-          return {
+          const nextConv = {
             ...conv,
             opencodeSessionId: nextSessionId,
             messages: nextMsgs,
             updatedAt: Date.now(),
           };
+          if (ev.type === 'done') finishedConv = nextConv;
+          return nextConv;
         });
 
         if (ev.type === 'done' || ev.type === 'error') {
           window.openGravity.saveConversations(updated);
+        }
+        if (ev.type === 'done' && finishedConv) {
+          maybeAutoTitle(finishedConv);
+          scheduleMemoryExtraction(finishedConv);
         }
         return updated;
       });
@@ -177,11 +283,16 @@ const MainWorkspace: React.FC = () => {
       unsubStream();
       unsubSpotlight();
     };
-  }, [selectedModel, agentMode, activeProjectId, activeConversationId]);
+  }, [selectedModel, agentMode, activeProjectId, activeConversationId, draftStyleId, draftThinking, draftWebEnabled, draftIncognito]);
 
   const activeConversation = useMemo(
     () => conversations.find((c) => c.id === activeConversationId) || null,
     [conversations, activeConversationId]
+  );
+
+  const activeThread = useMemo(
+    () => getActiveThread(activeConversation),
+    [activeConversation]
   );
 
   const activeProject = useMemo(() => {
@@ -189,93 +300,293 @@ const MainWorkspace: React.FC = () => {
     return projects.find((p) => p.id === pid);
   }, [projects, activeConversation?.projectId, activeProjectId]);
 
-  const isStreaming = Boolean(
-    activeConversation?.messages.some((m) => m.isStreaming)
-  );
+  const isStreaming = Boolean(activeThread.some((m) => m.isStreaming));
 
   const visibleConversations = useMemo(() => {
     if (!activeProjectId) return conversations;
     return conversations.filter((c) => c.projectId === activeProjectId);
   }, [conversations, activeProjectId]);
 
+  const maybeAutoTitle = async (conv: Conversation) => {
+    if (conv.autoTitled) return;
+    const thread = getActiveThread(conv);
+    const firstU = thread.find((m) => m.role === 'user');
+    const firstA = thread.find((m) => m.role === 'assistant');
+    if (!firstU || !firstA || !firstA.content.trim()) return;
+
+    try {
+      const title = await window.openGravity.chatGenerateTitle({
+        firstUserMsg: firstU.content,
+        firstAssistantMsg: firstA.content,
+        model: conv.model,
+      });
+      if (!title) return;
+      setConversations((prev) => {
+        const next = prev.map((c) =>
+          c.id === conv.id ? { ...c, title, autoTitled: true } : c
+        );
+        window.openGravity.saveConversations(next);
+        return next;
+      });
+    } catch {}
+  };
+
+  const scheduleMemoryExtraction = (conv: Conversation) => {
+    if (conv.incognito || settings?.memoryEnabled === false) return;
+    if (idleMemoryTimerRef.current) {
+      window.clearTimeout(idleMemoryTimerRef.current);
+    }
+    idleMemoryTimerRef.current = window.setTimeout(async () => {
+      const thread = getActiveThread(conv);
+      if (thread.length < 2) return;
+      const prevCount = extractedConvSignaturesRef.current.get(conv.id) || 0;
+      if (thread.length <= prevCount) return;
+      extractedConvSignaturesRef.current.set(conv.id, thread.length);
+
+      const transcript = thread
+        .slice(-10)
+        .map((m) => `${m.role.toUpperCase()}: ${m.content}`)
+        .join('\n\n');
+
+      try {
+        const res = await window.openGravity.memoryExtract({
+          transcript,
+          projectId: conv.projectId,
+          convId: conv.id,
+          model: conv.model,
+        });
+        for (const item of res?.add || []) {
+          if (!item?.text) continue;
+          pushToast(
+            {
+              kind: 'memory',
+              title: 'Remember this?',
+              description: item.text,
+              memoryCandidate: {
+                text: item.text,
+                scope: item.scope === 'project' && conv.projectId ? 'project' : 'global',
+                projectId: conv.projectId,
+                convId: conv.id,
+              },
+            },
+            0
+          );
+        }
+      } catch {}
+    }, 120000); // 2-minute idle trigger per PRD F2
+  };
+
   const handleNewChat = () => {
     setActiveConversationId(null);
     setArtifacts([]);
     setShowArtifactPanel(false);
+    setDraftIncognito(false);
   };
 
-  const handleSendMessage = (text: string, attachments: AttachmentItem[]) => {
-    const userMsg: ChatMessage = {
-      id: `msg-u-${Date.now()}`,
-      role: 'user',
-      content: text,
-      attachments,
-      createdAt: Date.now(),
-    };
-    const assistantMsg: ChatMessage = {
-      id: `msg-a-${Date.now() + 1}`,
-      role: 'assistant',
-      content: '',
-      thinking: '',
-      toolCalls: [],
-      model: selectedModel,
-      createdAt: Date.now() + 1,
-      isStreaming: true,
-    };
-
-    let targetConvId = activeConversationId;
-    let nextConversations: Conversation[];
-    let historyForBridge: ChatMessage[] = [];
-    let ocSessionId: string | undefined = undefined;
-
-    if (!targetConvId || !conversations.some((c) => c.id === targetConvId)) {
-      targetConvId = `conv-${Date.now()}`;
-      const newConv: Conversation = {
-        id: targetConvId,
-        title: text.slice(0, 46) || 'New Chat',
-        projectId: activeProjectId || undefined,
-        model: selectedModel,
-        agentMode,
-        messages: [userMsg, assistantMsg],
-        artifacts: [],
-        createdAt: Date.now(),
-        updatedAt: Date.now(),
-      };
-      nextConversations = [newConv, ...conversations];
-      historyForBridge = [userMsg];
-    } else {
-      nextConversations = conversations.map((c) => {
-        if (c.id !== targetConvId) return c;
-        ocSessionId = c.opencodeSessionId;
-        historyForBridge = [...c.messages, userMsg];
-        return {
-          ...c,
-          model: selectedModel,
-          agentMode,
-          messages: [...c.messages, userMsg, assistantMsg],
-          updatedAt: Date.now(),
-        };
-      });
-    }
-
-    setConversations(nextConversations);
-    setActiveConversationId(targetConvId);
-    window.openGravity.saveConversations(nextConversations);
-
+  const dispatchGeneration = (
+    conv: Conversation,
+    historyUpToUser: ChatMessage[],
+    assistantMsg: ChatMessage,
+    resetOpencodeSession = false
+  ) => {
+    const proj = projects.find((p) => p.id === (conv.projectId ?? activeProjectId));
     window.openGravity.sendMessage({
-      conversationId: targetConvId,
+      conversationId: conv.id,
       messageId: assistantMsg.id,
-      model: selectedModel,
-      agentMode,
-      projectId: activeProject?.id,
-      workspacePath: activeProject?.workspacePath,
-      opencodeSessionId: ocSessionId,
-      messages: historyForBridge.map((m) => ({
+      model: conv.model,
+      agentMode: conv.agentMode,
+      thinking: conv.thinking ?? draftThinking,
+      styleId: conv.styleId ?? draftStyleId,
+      incognito: Boolean(conv.incognito),
+      webEnabled: Boolean(conv.webEnabled),
+      projectId: proj?.id,
+      workspacePath: proj?.workspacePath,
+      opencodeSessionId: resetOpencodeSession ? undefined : conv.opencodeSessionId,
+      messages: historyUpToUser.map((m) => ({
         role: m.role,
         content: m.content,
         attachments: m.attachments,
       })),
     });
+  };
+
+  const handleSendMessage = (text: string, attachments: AttachmentItem[]) => {
+    const now = Date.now();
+    const userMsg: ChatMessage = {
+      id: `msg-u-${now}`,
+      parentId: activeThread.length ? activeThread[activeThread.length - 1].id : null,
+      role: 'user',
+      content: text,
+      attachments,
+      createdAt: now,
+    };
+    const assistantMsg: ChatMessage = {
+      id: `msg-a-${now + 1}`,
+      parentId: userMsg.id,
+      role: 'assistant',
+      content: '',
+      thinking: '',
+      toolCalls: [],
+      model: selectedModel,
+      createdAt: now + 1,
+      isStreaming: true,
+    };
+
+    let targetConv: Conversation;
+    let nextConversations: Conversation[];
+    let historyForBridge: ChatMessage[] = [];
+
+    if (!activeConversation) {
+      const targetConvId = `conv-${now}`;
+      targetConv = {
+        id: targetConvId,
+        title: text.slice(0, 46) || 'New Chat',
+        projectId: activeProjectId || undefined,
+        model: selectedModel,
+        agentMode,
+        styleId: draftStyleId,
+        thinking: draftThinking,
+        webEnabled: draftWebEnabled,
+        incognito: draftIncognito,
+        activeLeafId: assistantMsg.id,
+        messages: [userMsg, assistantMsg],
+        artifacts: [],
+        createdAt: now,
+        updatedAt: now,
+      };
+      nextConversations = [targetConv, ...conversations];
+      historyForBridge = [userMsg];
+    } else {
+      targetConv = {
+        ...activeConversation,
+        model: selectedModel,
+        agentMode,
+        activeLeafId: assistantMsg.id,
+        messages: [...activeConversation.messages, userMsg, assistantMsg],
+        updatedAt: now,
+      };
+      nextConversations = conversations.map((c) => (c.id === activeConversation.id ? targetConv : c));
+      historyForBridge = [...activeThread, userMsg];
+    }
+
+    setConversations(nextConversations);
+    setActiveConversationId(targetConv.id);
+    window.openGravity.saveConversations(nextConversations);
+    dispatchGeneration(targetConv, historyForBridge, assistantMsg);
+  };
+
+  const handleEditMessage = (messageId: string, newText: string) => {
+    if (!activeConversation) return;
+    if (isStreaming) window.openGravity.cancelChat(activeConversation.id);
+
+    const oldIdx = activeThread.findIndex((m) => m.id === messageId);
+    if (oldIdx === -1) return;
+    const oldMsg = activeThread[oldIdx];
+    const now = Date.now();
+
+    const branchedUser: ChatMessage = {
+      id: `msg-u-${now}`,
+      parentId: oldMsg.parentId ?? null,
+      role: 'user',
+      content: newText,
+      attachments: oldMsg.attachments,
+      createdAt: now,
+    };
+    const branchedAssistant: ChatMessage = {
+      id: `msg-a-${now + 1}`,
+      parentId: branchedUser.id,
+      role: 'assistant',
+      content: '',
+      thinking: '',
+      toolCalls: [],
+      model: selectedModel,
+      createdAt: now + 1,
+      isStreaming: true,
+    };
+
+    const cleanedExisting = activeConversation.messages.map((m) =>
+      m.isStreaming ? { ...m, isStreaming: false } : m
+    );
+    const updatedConv: Conversation = {
+      ...activeConversation,
+      model: selectedModel,
+      agentMode,
+      opencodeSessionId: undefined, // fresh session from branched point
+      activeLeafId: branchedAssistant.id,
+      messages: [...cleanedExisting, branchedUser, branchedAssistant],
+      updatedAt: now,
+    };
+    const next = conversations.map((c) => (c.id === updatedConv.id ? updatedConv : c));
+    setConversations(next);
+    window.openGravity.saveConversations(next);
+
+    const historyUpToEdit = [...activeThread.slice(0, oldIdx), branchedUser];
+    dispatchGeneration(updatedConv, historyUpToEdit, branchedAssistant, true);
+  };
+
+  const handleRetryMessage = (assistantMessageId: string) => {
+    if (!activeConversation) return;
+    if (isStreaming) window.openGravity.cancelChat(activeConversation.id);
+
+    const idx = activeThread.findIndex((m) => m.id === assistantMessageId);
+    if (idx === -1) return;
+    const oldAssist = activeThread[idx];
+    const now = Date.now();
+
+    const newAssist: ChatMessage = {
+      id: `msg-a-${now}`,
+      parentId: oldAssist.parentId ?? (idx > 0 ? activeThread[idx - 1].id : null),
+      role: 'assistant',
+      content: '',
+      thinking: '',
+      toolCalls: [],
+      model: selectedModel,
+      createdAt: now,
+      isStreaming: true,
+    };
+
+    const cleanedExisting = activeConversation.messages.map((m) =>
+      m.isStreaming ? { ...m, isStreaming: false } : m
+    );
+    const updatedConv: Conversation = {
+      ...activeConversation,
+      model: selectedModel,
+      agentMode,
+      opencodeSessionId: undefined,
+      activeLeafId: newAssist.id,
+      messages: [...cleanedExisting, newAssist],
+      updatedAt: now,
+    };
+    const next = conversations.map((c) => (c.id === updatedConv.id ? updatedConv : c));
+    setConversations(next);
+    window.openGravity.saveConversations(next);
+
+    const historyUpToPrompt = activeThread.slice(0, idx);
+    dispatchGeneration(updatedConv, historyUpToPrompt, newAssist, true);
+  };
+
+  const handleSelectBranchLeaf = (leafId: string) => {
+    if (!activeConversation) return;
+    const resolvedLeaf = findLatestLeafUnder(activeConversation.messages, leafId);
+    const next = conversations.map((c) =>
+      c.id === activeConversation.id ? { ...c, activeLeafId: resolvedLeaf } : c
+    );
+    setConversations(next);
+    window.openGravity.saveConversations(next);
+  };
+
+  const handleFeedback = (messageId: string, feedback: 'up' | 'down' | null) => {
+    if (!activeConversation) return;
+    const next = conversations.map((c) =>
+      c.id === activeConversation.id
+        ? {
+            ...c,
+            messages: c.messages.map((m) => (m.id === messageId ? { ...m, feedback } : m)),
+          }
+        : c
+    );
+    setConversations(next);
+    window.openGravity.saveConversations(next);
   };
 
   const handleStopStreaming = () => {
@@ -293,6 +604,23 @@ const MainWorkspace: React.FC = () => {
     );
   };
 
+  const updateActiveConvMeta = (patch: Partial<Conversation>) => {
+    if (!activeConversation) return;
+    const next = conversations.map((c) =>
+      c.id === activeConversation.id ? { ...c, ...patch, updatedAt: Date.now() } : c
+    );
+    setConversations(next);
+    window.openGravity.saveConversations(next);
+  };
+
+  const handleRenameConversation = (id: string, title: string) => {
+    const next = conversations.map((c) =>
+      c.id === id ? { ...c, title, autoTitled: true, updatedAt: Date.now() } : c
+    );
+    setConversations(next);
+    window.openGravity.saveConversations(next);
+  };
+
   const handleDeleteConversation = (id: string) => {
     const next = conversations.filter((c) => c.id !== id);
     setConversations(next);
@@ -300,6 +628,7 @@ const MainWorkspace: React.FC = () => {
     if (activeConversationId === id) {
       setActiveConversationId(next[0]?.id || null);
     }
+    setConfirmDeleteId(null);
   };
 
   const handleToggleStar = (id: string) => {
@@ -308,26 +637,68 @@ const MainWorkspace: React.FC = () => {
     window.openGravity.saveConversations(next);
   };
 
-  const handleToolDecision = (
-    toolCallId: string,
-    decision: 'approve' | 'always-allow' | 'deny'
-  ) => {
-    window.openGravity.resolvePermission({ toolCallId, decision });
+  const handleExport = async (format: 'md' | 'json') => {
+    if (!activeConversation) return;
+    const slug = (activeConversation.title || 'chat')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .slice(0, 40);
+    const content =
+      format === 'md'
+        ? exportConversationMarkdown(activeConversation, activeThread)
+        : exportConversationJson(activeConversation, activeThread);
+    const savedPath = await window.openGravity.saveArtifactToFile(`${slug}.${format}`, content);
+    if (savedPath) {
+      pushToast({ kind: 'success', title: 'Exported chat', description: savedPath });
+    }
   };
 
-  const handleSaveProjects = (nextProjects: Project[]) => {
-    setProjects(nextProjects);
-    window.openGravity.saveProjects(nextProjects);
+  const handleCreateSkillFromChat = async () => {
+    if (!activeConversation || activeThread.length === 0) return;
+    pushToast({ kind: 'info', title: 'Drafting skill from conversation...' });
+    const summary = activeThread
+      .slice(-6)
+      .map((m) => `${m.role}: ${m.content.slice(0, 600)}`)
+      .join('\n');
+    try {
+      const gen = await window.openGravity.skillsGenerate({
+        description: `Create a reusable skill based on this workflow:\n${summary}`,
+        model: activeConversation.model,
+      });
+      await window.openGravity.skillsSave({
+        name: gen.name,
+        description: gen.description,
+        instructions: gen.instructions,
+      });
+      await refreshSkills();
+      pushToast({ kind: 'success', title: `Skill "${gen.name}" created` });
+    } catch (e: any) {
+      pushToast({ kind: 'error', title: 'Failed creating skill', description: e?.message });
+    }
   };
 
   const handleSaveSettings = async (nextSettings: AppSettings) => {
     const saved = await window.openGravity.updateSettings(nextSettings);
     setSettings(saved);
-    const health = await window.openGravity.checkOpencodeHealth();
+    const [health, modelList] = await Promise.all([
+      window.openGravity.checkOpencodeHealth(),
+      window.openGravity.listModels(),
+    ]);
     setOpencodeHealth(health);
-    const modelList = await window.openGravity.listModels();
     setModels(modelList);
   };
+
+  const handleToggleTheme = async () => {
+    if (!settings) return;
+    const nextTheme = settings.theme === 'dark' ? 'light' : 'dark';
+    const saved = await window.openGravity.updateSettings({ theme: nextTheme });
+    setSettings(saved);
+  };
+
+  const activeStyleId = activeConversation?.styleId || draftStyleId;
+  const activeThinking = activeConversation?.thinking || draftThinking;
+  const activeWebEnabled = activeConversation ? Boolean(activeConversation.webEnabled) : draftWebEnabled;
+  const activeIncognito = activeConversation ? Boolean(activeConversation.incognito) : draftIncognito;
 
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-claude-bg text-claude-text">
@@ -342,17 +713,24 @@ const MainWorkspace: React.FC = () => {
           setShowArtifactPanel(false);
         }}
         onNewChat={handleNewChat}
-        onDeleteConversation={handleDeleteConversation}
+        onRenameConversation={handleRenameConversation}
+        onDeleteConversation={(id) => setConfirmDeleteId(id)}
         onToggleStar={handleToggleStar}
         projects={projects}
         activeProjectId={activeProjectId}
         onSelectProject={(pid) => setActiveProjectId(pid)}
         onOpenProjectsModal={() => setShowProjectsModal(true)}
         onOpenMcpModal={() => setShowMcpModal(true)}
-        onOpenSettingsModal={() => setShowSettingsModal(true)}
+        onOpenSettingsModal={(t) => {
+          setSettingsTab((t as SettingsTab) || 'general');
+          setShowSettingsModal(true);
+        }}
+        onOpenCommandPalette={() => setShowCommandPalette(true)}
         onOpenSpotlight={() => window.openGravity.toggleSpotlight()}
-        mcpServers={mcpServers}
-        opencodeHealth={opencodeHealth}
+        onOpenArtifacts={() => setShowArtifactPanel((v) => !v)}
+        hasArtifacts={artifacts.length > 0}
+        theme={settings?.theme || 'dark'}
+        onToggleTheme={handleToggleTheme}
         userName={settings?.userName || 'Katsumi'}
       />
 
@@ -360,20 +738,150 @@ const MainWorkspace: React.FC = () => {
       <div className="flex min-w-0 min-h-0 flex-1 flex-col overflow-hidden">
         {/* Custom Frameless Titlebar */}
         <header className="drag-region flex h-12 shrink-0 items-center justify-between border-b border-claude-border pl-3.5 pr-1">
-          <div className="no-drag flex min-w-0 items-center gap-2.5">
+          <div className="no-drag relative flex min-w-0 items-center gap-2">
             {sidebarCollapsed && (
               <button
                 type="button"
                 onClick={() => setSidebarCollapsed(false)}
+                aria-label="Expand sidebar"
                 className="rounded-lg p-1.5 text-claude-textMuted transition hover:bg-claude-surfaceHover hover:text-claude-text"
-                title="Expand sidebar"
               >
                 <PanelLeftOpen className="h-4 w-4" />
               </button>
             )}
-            <span className="truncate text-xs font-medium text-claude-textSecondary">
-              {activeConversation?.title || 'New Chat'}
-            </span>
+
+            {activeConversation ? (
+              renamingHeader ? (
+                <input
+                  autoFocus
+                  value={headerRenameVal}
+                  onChange={(e) => setHeaderRenameVal(e.target.value)}
+                  onBlur={() => {
+                    if (headerRenameVal.trim()) {
+                      handleRenameConversation(activeConversation.id, headerRenameVal.trim());
+                    }
+                    setRenamingHeader(false);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && headerRenameVal.trim()) {
+                      handleRenameConversation(activeConversation.id, headerRenameVal.trim());
+                      setRenamingHeader(false);
+                    } else if (e.key === 'Escape') {
+                      setRenamingHeader(false);
+                    }
+                  }}
+                  className="rounded-lg border border-claude-accent bg-claude-input px-2.5 py-1 text-xs text-claude-text focus:outline-none"
+                />
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setShowHeaderMenu((v) => !v)}
+                    aria-label="Conversation options"
+                    className="flex max-w-[360px] items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-medium text-claude-text transition hover:bg-claude-surfaceHover"
+                  >
+                    {activeIncognito && <EyeOff className="h-3.5 w-3.5 text-claude-textMuted" />}
+                    <span className="truncate">{activeConversation.title || 'New Chat'}</span>
+                    <ChevronDown className="h-3.5 w-3.5 shrink-0 text-claude-textMuted" />
+                  </button>
+
+                  {showHeaderMenu && (
+                    <>
+                      <div className="fixed inset-0 z-40" onClick={() => setShowHeaderMenu(false)} />
+                      <div className="absolute left-0 top-full z-50 mt-1 w-52 overflow-hidden rounded-xl border border-claude-borderStrong bg-claude-sidebar p-1.5 text-xs shadow-xl">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowHeaderMenu(false);
+                            setHeaderRenameVal(activeConversation.title);
+                            setRenamingHeader(true);
+                          }}
+                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-claude-textSecondary hover:bg-claude-surfaceHover hover:text-claude-text"
+                        >
+                          <Pencil className="h-3.5 w-3.5" /> Rename chat
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowHeaderMenu(false);
+                            handleToggleStar(activeConversation.id);
+                          }}
+                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-claude-textSecondary hover:bg-claude-surfaceHover hover:text-claude-text"
+                        >
+                          <Star
+                            className={`h-3.5 w-3.5 ${
+                              activeConversation.starred ? 'fill-amber-400 text-amber-400' : ''
+                            }`}
+                          />
+                          {activeConversation.starred ? 'Unstar' : 'Star chat'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowHeaderMenu(false);
+                            setShowProjectsModal(true);
+                          }}
+                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-claude-textSecondary hover:bg-claude-surfaceHover hover:text-claude-text"
+                        >
+                          <FolderKanban className="h-3.5 w-3.5" /> Project settings
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowHeaderMenu(false);
+                            handleCreateSkillFromChat();
+                          }}
+                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-claude-textSecondary hover:bg-claude-surfaceHover hover:text-claude-text"
+                        >
+                          <Sparkles className="h-3.5 w-3.5 text-claude-accent" /> Create skill from chat
+                        </button>
+                        <div className="my-1 border-t border-claude-border" />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowHeaderMenu(false);
+                            handleExport('md');
+                          }}
+                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-claude-textSecondary hover:bg-claude-surfaceHover hover:text-claude-text"
+                        >
+                          <Download className="h-3.5 w-3.5" /> Export Markdown
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowHeaderMenu(false);
+                            handleExport('json');
+                          }}
+                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-claude-textSecondary hover:bg-claude-surfaceHover hover:text-claude-text"
+                        >
+                          <Download className="h-3.5 w-3.5" /> Export JSON
+                        </button>
+                        <div className="my-1 border-t border-claude-border" />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowHeaderMenu(false);
+                            setConfirmDeleteId(activeConversation.id);
+                          }}
+                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-red-400 hover:bg-red-500/10"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" /> Delete chat
+                        </button>
+                      </div>
+                    </>
+                  )}
+                </>
+              )
+            ) : (
+              <span className="text-xs font-medium text-claude-textSecondary">New Chat</span>
+            )}
+
+            {activeProject && (
+              <span className="hidden items-center gap-1 rounded-md border border-claude-border bg-claude-surface px-2 py-0.5 text-[11px] text-claude-textMuted sm:inline-flex">
+                <FolderKanban className="h-3 w-3 text-claude-accent" />
+                {activeProject.name}
+              </span>
+            )}
           </div>
 
           <div className="no-drag flex h-full shrink-0 items-center gap-1">
@@ -381,6 +889,7 @@ const MainWorkspace: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setShowArtifactPanel((v) => !v)}
+                aria-label="Toggle artifacts panel"
                 className={`mr-2 inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
                   showArtifactPanel
                     ? 'border-claude-accent bg-claude-accentSoft text-claude-accent'
@@ -395,7 +904,7 @@ const MainWorkspace: React.FC = () => {
             <button
               type="button"
               onClick={() => window.openGravity.windowControl('minimize')}
-              title="Minimize"
+              aria-label="Minimize window"
               className="flex h-full w-11 items-center justify-center text-claude-textMuted transition hover:bg-claude-surfaceHover hover:text-claude-text"
             >
               <Minus className="h-3.5 w-3.5" />
@@ -403,7 +912,7 @@ const MainWorkspace: React.FC = () => {
             <button
               type="button"
               onClick={() => window.openGravity.windowControl('maximize')}
-              title="Maximize"
+              aria-label="Maximize window"
               className="flex h-full w-11 items-center justify-center text-claude-textMuted transition hover:bg-claude-surfaceHover hover:text-claude-text"
             >
               <Square className="h-3 w-3" />
@@ -411,7 +920,7 @@ const MainWorkspace: React.FC = () => {
             <button
               type="button"
               onClick={() => window.openGravity.windowControl('close')}
-              title="Close"
+              aria-label="Close window"
               className="flex h-full w-11 items-center justify-center text-claude-textMuted transition hover:bg-red-500/80 hover:text-white"
             >
               <X className="h-4 w-4" />
@@ -422,17 +931,54 @@ const MainWorkspace: React.FC = () => {
         {/* Split View: Chat + Artifacts */}
         <div className="flex min-w-0 min-h-0 flex-1 overflow-hidden">
           <ChatArea
-            messages={activeConversation?.messages || []}
+            threadMessages={activeThread}
+            allMessages={activeConversation?.messages || []}
             models={models}
             selectedModel={selectedModel}
             onSelectModel={setSelectedModel}
             agentMode={agentMode}
             onSelectAgentMode={setAgentMode}
+            styles={styles}
+            activeStyleId={activeStyleId}
+            onSelectStyle={(sid) => {
+              setDraftStyleId(sid);
+              if (activeConversation) updateActiveConvMeta({ styleId: sid });
+            }}
+            onManageStyles={() => {
+              setSettingsTab('styles');
+              setShowSettingsModal(true);
+            }}
+            thinking={activeThinking}
+            onChangeThinking={(lvl) => {
+              setDraftThinking(lvl);
+              if (activeConversation) updateActiveConvMeta({ thinking: lvl });
+            }}
+            webEnabled={activeWebEnabled}
+            onToggleWeb={() => {
+              const nextVal = !activeWebEnabled;
+              setDraftWebEnabled(nextVal);
+              if (activeConversation) updateActiveConvMeta({ webEnabled: nextVal });
+            }}
+            incognito={activeIncognito}
+            onToggleIncognito={() => {
+              const nextVal = !activeIncognito;
+              setDraftIncognito(nextVal);
+              if (activeConversation) updateActiveConvMeta({ incognito: nextVal });
+            }}
+            skills={skills}
+            mcpServers={mcpServers}
+            onToggleMcpServer={async (name, disabled) => {
+              const updated = await window.openGravity.mcpToggleDisabled(name, disabled);
+              setMcpServers(updated);
+            }}
             activeProject={activeProject}
             isStreaming={isStreaming}
             userName={settings?.userName || 'Katsumi'}
-            connectedMcpCount={mcpServers.filter((s) => s.status === 'connected').length}
             onSendMessage={handleSendMessage}
+            onEditMessage={handleEditMessage}
+            onRetryMessage={handleRetryMessage}
+            onSelectBranchLeaf={handleSelectBranchLeaf}
+            onFeedback={handleFeedback}
             onStopStreaming={handleStopStreaming}
             onOpenArtifact={(id) => {
               setActiveArtifactId(id);
@@ -445,8 +991,11 @@ const MainWorkspace: React.FC = () => {
                 setShowArtifactPanel(true);
               }
             }}
-            onToolDecision={handleToolDecision}
+            onToolDecision={(toolCallId, decision) =>
+              window.openGravity.resolvePermission({ toolCallId, decision })
+            }
             onOpenMcpModal={() => setShowMcpModal(true)}
+            onOpenProjectsModal={() => setShowProjectsModal(true)}
           />
 
           {showArtifactPanel && artifacts.length > 0 && (
@@ -460,12 +1009,74 @@ const MainWorkspace: React.FC = () => {
         </div>
       </div>
 
+      {/* Confirm Delete Dialog */}
+      {confirmDeleteId && (
+        <div
+          onClick={() => setConfirmDeleteId(null)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-sm"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm rounded-2xl border border-claude-borderStrong bg-claude-sidebar p-5 shadow-2xl"
+          >
+            <div className="font-serif text-base font-medium text-claude-text">
+              Delete conversation?
+            </div>
+            <p className="mt-1.5 text-xs text-claude-textMuted">
+              This will permanently remove the conversation and all of its branches.
+            </p>
+            <div className="mt-4 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setConfirmDeleteId(null)}
+                className="rounded-xl border border-claude-border px-3.5 py-1.5 text-xs text-claude-textSecondary hover:bg-claude-surfaceHover"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => handleDeleteConversation(confirmDeleteId)}
+                className="rounded-xl bg-red-500 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-red-600"
+              >
+                Delete
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Command Palette */}
+      <CommandPalette
+        open={showCommandPalette}
+        conversations={conversations}
+        projects={projects}
+        hasActiveChat={Boolean(activeConversation)}
+        onClose={() => setShowCommandPalette(false)}
+        onNewChat={handleNewChat}
+        onSelectConversation={(id) => {
+          setActiveConversationId(id);
+          setArtifacts([]);
+          setShowArtifactPanel(false);
+        }}
+        onSelectProject={(pid) => setActiveProjectId(pid)}
+        onToggleTheme={handleToggleTheme}
+        onOpenSettings={(t) => {
+          setSettingsTab((t as SettingsTab) || 'general');
+          setShowSettingsModal(true);
+        }}
+        onOpenMcp={() => setShowMcpModal(true)}
+        onExportActive={() => handleExport('md')}
+      />
+
       {/* Modals */}
       {showProjectsModal && (
         <ProjectsModal
           projects={projects}
           activeProjectId={activeProjectId}
-          onSaveProjects={handleSaveProjects}
+          onSaveProjects={(nextProjects) => {
+            setProjects(nextProjects);
+            window.openGravity.saveProjects(nextProjects);
+          }}
           onSelectProject={(pid) => setActiveProjectId(pid)}
           onClose={() => setShowProjectsModal(false)}
         />
@@ -486,12 +1097,39 @@ const MainWorkspace: React.FC = () => {
       {showSettingsModal && settings && (
         <SettingsModal
           settings={settings}
+          initialTab={settingsTab}
           models={models}
           opencodeHealth={opencodeHealth}
+          memories={memories}
+          skills={skills}
+          styles={styles}
+          onRefreshMemories={refreshMemories}
+          onRefreshSkills={refreshSkills}
+          onRefreshStyles={refreshStyles}
+          onOpenMcpModal={() => setShowMcpModal(true)}
           onSave={handleSaveSettings}
           onClose={() => setShowSettingsModal(false)}
         />
       )}
+
+      <ToastContainer
+        toasts={toasts}
+        onDismiss={(id) => setToasts((prev) => prev.filter((t) => t.id !== id))}
+        onSaveMemory={async (toast) => {
+          if (!toast.memoryCandidate) return;
+          try {
+            await window.openGravity.memoryAdd({
+              ...toast.memoryCandidate,
+              source: 'auto',
+            });
+            await refreshMemories();
+            setToasts((prev) => prev.filter((t) => t.id !== toast.id));
+            pushToast({ kind: 'success', title: 'Saved to memory' });
+          } catch (e: any) {
+            pushToast({ kind: 'error', title: 'Could not save memory', description: e?.message });
+          }
+        }}
+      />
     </div>
   );
 };

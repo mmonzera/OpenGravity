@@ -1,6 +1,6 @@
 {
   "name": "opengravity",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Claude Desktop Clone powered by OpenCode Go, MCP Host, Artifacts & Agentic Harness",
   "author": "mmonzera",
   "license": "MIT",
@@ -62,15 +62,20 @@
     }
   },
   "dependencies": {
+    "@mozilla/readability": "^0.6.0",
+    "linkedom": "^0.18.15",
     "lucide-react": "^0.468.0",
     "marked": "^15.0.0",
+    "node-sqlite3-wasm": "^0.8.61",
     "react": "^18.3.1",
-    "react-dom": "^18.3.1"
+    "react-dom": "^18.3.1",
+    "turndown": "^7.2.5"
   },
   "devDependencies": {
     "@types/node": "^22.10.1",
     "@types/react": "^18.3.12",
     "@types/react-dom": "^18.3.1",
+    "@types/turndown": "^5.0.6",
     "@vitejs/plugin-react": "^4.3.4",
     "autoprefixer": "^10.4.20",
     "concurrently": "^9.1.0",

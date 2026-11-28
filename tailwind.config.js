@@ -11,6 +11,7 @@ export default {
           surface: 'rgb(var(--bg-surface) / <alpha-value>)',
           surfaceHover: 'rgb(var(--bg-surface-hover) / <alpha-value>)',
           input: 'rgb(var(--bg-input) / <alpha-value>)',
+          code: 'rgb(var(--bg-code) / <alpha-value>)',
           border: 'var(--border-subtle)',
           borderStrong: 'var(--border-strong)',
           text: 'rgb(var(--text-primary) / <alpha-value>)',
@@ -25,6 +26,9 @@ export default {
         serif: ['Newsreader', 'Georgia', 'Cambria', '"Times New Roman"', 'serif'],
         sans: ['Inter', '-apple-system', 'BlinkMacSystemFont', '"Segoe UI"', 'Roboto', 'sans-serif'],
         mono: ['"JetBrains Mono"', '"Cascadia Code"', 'Consolas', 'monospace'],
+      },
+      borderRadius: {
+        composer: '20px',
       },
     },
   },

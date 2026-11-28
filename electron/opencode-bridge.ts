@@ -5,12 +5,22 @@ import * as os from 'os';
 import { DEFAULT_OPENCODE_GO_MODELS, StorageManager } from './storage';
 import { HarnessEngine, HARNESS_TOOL_DEFINITIONS, SAFE_READONLY_TOOLS } from './harness-engine';
 import { McpHost } from './mcp-host';
+import { MemoryService } from './memory-service';
+import { SkillRegistry } from './skill-registry';
+import { WebTools } from './web-tools';
+import { PromptComposer } from './prompt-composer';
+
+export type ThinkingLevel = 'off' | 'low' | 'med' | 'high';
 
 export interface SendMessagePayload {
   conversationId: string;
   messageId: string;
   model: string;
   agentMode: 'chat' | 'harness-ask' | 'harness-auto';
+  thinking?: ThinkingLevel;
+  styleId?: string;
+  incognito?: boolean;
+  webEnabled?: boolean;
   messages: Array<{
     role: 'user' | 'assistant' | 'system';
     content: string;
@@ -21,20 +31,27 @@ export interface SendMessagePayload {
   workspacePath?: string;
 }
 
-const ARTIFACT_SYSTEM_INSTRUCTIONS = `
-When generating substantial self-contained code, interactive UIs, HTML pages, React components, SVG graphics, Mermaid diagrams, or structured documents that benefit from live visual preview, wrap them in an <antArtifact> block so OpenGravity renders them in the split-view Artifacts Panel:
-<antArtifact identifier="unique-id" type="text/html" title="Descriptive Title">
-...code...
-</antArtifact>
-Supported artifact types:
-- "text/html" (full HTML/Tailwind/JS page)
-- "application/vnd.ant.react" (React component exporting default App, Tailwind classes supported)
-- "image/svg+xml" (SVG markup)
-- "application/vnd.ant.mermaid" (Mermaid diagram syntax)
-- "text/markdown" (rich markdown document)
-- "application/vnd.ant.code" (single-file script/code with language attribute)
-Always keep conversational explanations clear and concise outside the artifact tag.
-`.trim();
+function parseFallbackToolCalls(text: string): Array<{ id: string; name: string; argsRaw: string }> {
+  const calls: Array<{ id: string; name: string; argsRaw: string }> = [];
+  const regex = /<tool_call>\s*([\s\S]*?)\s*<\/tool_call>/gi;
+  let match: RegExpExecArray | null;
+  let idx = 0;
+  while ((match = regex.exec(text)) !== null) {
+    try {
+      const parsed = JSON.parse(match[1].trim());
+      if (parsed?.name) {
+        calls.push({
+          id: `fallback-tc-${Date.now()}-${idx++}`,
+          name: String(parsed.name),
+          argsRaw: JSON.stringify(parsed.arguments || parsed.args || {}),
+        });
+      }
+    } catch {
+      // ignore malformed fallback block
+    }
+  }
+  return calls;
+}
 
 export class OpenCodeBridge {
   private activeAbortControllers = new Map<string, AbortController>();
@@ -43,7 +60,11 @@ export class OpenCodeBridge {
   constructor(
     private storage: StorageManager,
     private harness: HarnessEngine,
-    private mcpHost: McpHost
+    private mcpHost: McpHost,
+    private memoryService: MemoryService,
+    private skillRegistry: SkillRegistry,
+    private webTools: WebTools,
+    private promptComposer: PromptComposer
   ) {}
 
   getOpenCodeBinaryPath(): string {
@@ -61,11 +82,23 @@ export class OpenCodeBridge {
     return 'opencode';
   }
 
+  private spawnBinary(bin: string, args: string[], opts: any): ChildProcess {
+    if (
+      process.platform === 'win32' &&
+      (bin.toLowerCase().endsWith('.cmd') ||
+        bin.toLowerCase().endsWith('.bat') ||
+        !bin.toLowerCase().endsWith('.exe'))
+    ) {
+      return spawn('cmd.exe', ['/d', '/s', '/c', bin, ...args], opts);
+    }
+    return spawn(bin, args, opts);
+  }
+
   async checkOpencodeHealth(): Promise<{ available: boolean; version: string; binaryPath: string }> {
     const bin = this.getOpenCodeBinaryPath();
     return new Promise((resolve) => {
       try {
-        const child = spawn(bin, ['--version'], {
+        const child = this.spawnBinary(bin, ['--version'], {
           stdio: ['ignore', 'pipe', 'pipe'],
           windowsHide: true,
         });
@@ -74,7 +107,7 @@ export class OpenCodeBridge {
           try { child.kill(); } catch {}
           resolve({ available: false, version: 'timeout', binaryPath: bin });
         }, 5000);
-        child.stdout.on('data', (d) => (out += d.toString()));
+        child.stdout?.on('data', (d) => (out += d.toString()));
         child.on('close', (code) => {
           clearTimeout(timer);
           resolve({
@@ -99,7 +132,7 @@ export class OpenCodeBridge {
 
     const cliModels: string[] = await new Promise((resolve) => {
       try {
-        const child = spawn(bin, ['models'], {
+        const child = this.spawnBinary(bin, ['models'], {
           stdio: ['ignore', 'pipe', 'pipe'],
           windowsHide: true,
         });
@@ -108,7 +141,7 @@ export class OpenCodeBridge {
           try { child.kill(); } catch {}
           resolve([]);
         }, 6000);
-        child.stdout.on('data', (d) => (out += d.toString()));
+        child.stdout?.on('data', (d) => (out += d.toString()));
         child.on('close', () => {
           clearTimeout(timer);
           const lines = out
@@ -151,7 +184,6 @@ export class OpenCodeBridge {
       }
     }
 
-    // Add standard multi-provider models if keys are set
     const settings = this.storage.getSettings();
     const extraModels = [
       { id: 'anthropic/claude-sonnet-4-5', label: 'Claude Sonnet 4.5 (Direct API)', provider: 'anthropic', supportsThinking: true, supportsVision: true },
@@ -186,49 +218,32 @@ export class OpenCodeBridge {
   }
 
   private buildSystemPrompt(payload: SendMessagePayload): string {
-    const parts: string[] = [
-      'You are OpenGravity, an advanced Claude Desktop AI workspace powered by OpenCode Go.',
-      ARTIFACT_SYSTEM_INSTRUCTIONS,
-    ];
-
+    const settings = this.storage.getSettings();
     const project = this.storage.getProjectById(payload.projectId);
-    if (project) {
-      parts.push(`\n## Active Project: ${project.name}`);
-      if (project.workspacePath) {
-        parts.push(`Workspace Directory: ${project.workspacePath}`);
-      }
-      if (project.customInstructions) {
-        parts.push(`Project Instructions:\n${project.customInstructions}`);
-      }
-      if (Array.isArray(project.knowledgeDocs) && project.knowledgeDocs.length > 0) {
-        parts.push('\n## Project Knowledge Base');
-        for (const doc of project.knowledgeDocs) {
-          parts.push(`### File: ${doc.name}\n\`\`\`\n${String(doc.content).slice(0, 12000)}\n\`\`\``);
-        }
-      }
-    }
+    const style = this.storage.getStyleById(payload.styleId || settings?.defaultStyleId);
 
-    if (payload.agentMode !== 'chat') {
-      const mcpTools = this.mcpHost.getAllConnectedTools();
-      parts.push(
-        `\n## Agentic Harness Mode (${payload.agentMode})
-You have access to local workspace tools and connected MCP tools.
-When using a tool, invoke it via tool calling or emit a strict JSON tool call block if running without native function schemas.`
-      );
-      if (mcpTools.length > 0) {
-        parts.push(
-          `Connected MCP Tools: ${mcpTools.map((t) => `${t.serverName}__${t.name}`).join(', ')}`
-        );
-      }
-    }
+    const lastUserMsg = [...payload.messages].reverse().find((m) => m.role === 'user');
+    const memories =
+      !payload.incognito && settings?.memoryEnabled !== false
+        ? this.memoryService.retrieve(lastUserMsg?.content || '', payload.projectId, 8, 600)
+        : [];
 
-    return parts.join('\n\n');
+    const skills = this.skillRegistry.listSkills(settings?.disabledSkills || []);
+    const mcpTools = payload.agentMode !== 'chat' ? this.mcpHost.getAllConnectedTools() : [];
+
+    return this.promptComposer.composeSystemPrompt({
+      userName: settings?.userName || 'User',
+      style,
+      project,
+      memories,
+      skills,
+      webEnabled: Boolean(payload.webEnabled),
+      agentMode: payload.agentMode,
+      mcpTools,
+    });
   }
 
-  async streamChat(
-    payload: SendMessagePayload,
-    emit: (event: any) => void
-  ): Promise<void> {
+  async streamChat(payload: SendMessagePayload, emit: (event: any) => void): Promise<void> {
     this.cancelStream(payload.conversationId);
     const abortCtrl = new AbortController();
     this.activeAbortControllers.set(payload.conversationId, abortCtrl);
@@ -236,16 +251,12 @@ When using a tool, invoke it via tool calling or emit a strict JSON tool call bl
     const settings = this.storage.getSettings();
     const isOpencodeGo = payload.model.startsWith('opencode-go/');
     const project = this.storage.getProjectById(payload.projectId);
-    const workspaceDir =
-      payload.workspacePath ||
-      project?.workspacePath ||
-      process.cwd();
+    const workspaceDir = payload.workspacePath || project?.workspacePath || process.cwd();
 
     try {
-      // Decide engine: OpenCode CLI (`opencode run --format json`) vs Direct Provider API + Harness
       const opencodeKey = settings?.providers?.['opencode-go']?.apiKey;
       const shouldUseOpencodeCli =
-        isOpencodeGo && (settings?.useOpencodeCliPrimary !== false) && !opencodeKey;
+        isOpencodeGo && settings?.useOpencodeCliPrimary !== false && !opencodeKey;
 
       if (shouldUseOpencodeCli) {
         await this.runViaOpencodeCli(payload, workspaceDir, abortCtrl.signal, emit);
@@ -290,25 +301,26 @@ When using a tool, invoke it via tool calling or emit a strict JSON tool call bl
     const lastUser = [...payload.messages].reverse().find((m) => m.role === 'user');
     if (!lastUser) throw new Error('No user message found');
 
-    // Build prompt with project context if starting a fresh session
     let promptText = lastUser.content;
     if (!payload.opencodeSessionId) {
       const sysPrompt = this.buildSystemPrompt(payload);
-      const historyContext = payload.messages
-        .slice(0, -1)
-        .slice(-6)
-        .map((m) => `${m.role.toUpperCase()}: ${m.content}`)
-        .join('\n\n');
+      // Include up to 24 messages (capped at ~24k chars) instead of only 6
+      const historySlice = payload.messages.slice(0, -1).slice(-24);
+      let histText = '';
+      for (let i = historySlice.length - 1; i >= 0; i--) {
+        const entry = `${historySlice[i].role.toUpperCase()}: ${historySlice[i].content}`;
+        if (histText.length + entry.length > 24000) break;
+        histText = entry + (histText ? '\n\n' + histText : '');
+      }
       promptText = [
         `<system_context>\n${sysPrompt}\n</system_context>`,
-        historyContext ? `<recent_history>\n${historyContext}\n</recent_history>` : '',
+        histText ? `<recent_history>\n${histText}\n</recent_history>` : '',
         lastUser.content,
       ]
         .filter(Boolean)
         .join('\n\n');
     }
 
-    // Include any attached text files inline
     if (lastUser.attachments?.length) {
       const textAtts = lastUser.attachments
         .filter((a) => a.textContent)
@@ -318,14 +330,11 @@ When using a tool, invoke it via tool calling or emit a strict JSON tool call bl
       }
     }
 
-    const args = [
-      'run',
-      '--format',
-      'json',
-      '--thinking',
-      '--model',
-      payload.model,
-    ];
+    const args = ['run', '--format', 'json', '--model', payload.model];
+    const thinkingLevel = payload.thinking ?? settings?.defaultThinking ?? 'med';
+    if (thinkingLevel !== 'off') {
+      args.push('--thinking');
+    }
 
     if (payload.agentMode === 'harness-auto' || settings?.autoApproveSafeTools) {
       args.push('--auto');
@@ -338,9 +347,9 @@ When using a tool, invoke it via tool calling or emit a strict JSON tool call bl
     const cwd = fs.existsSync(workspaceDir) ? workspaceDir : process.cwd();
 
     await new Promise<void>((resolve, reject) => {
-      const child = spawn(bin, args, {
+      const child = this.spawnBinary(bin, args, {
         cwd,
-        stdio: ['ignore', 'pipe', 'pipe'], // IMPORTANT: close stdin so OpenCode never waits for TTY input
+        stdio: ['ignore', 'pipe', 'pipe'],
         windowsHide: true,
       });
 
@@ -372,7 +381,6 @@ When using a tool, invoke it via tool calling or emit a strict JSON tool call bl
             });
           }
 
-          // Handle various opencode v2 NDJSON event schemas
           const evType = ev.type || ev.event || '';
           const part = ev.part || ev.data || ev;
 
@@ -420,7 +428,8 @@ When using a tool, invoke it via tool calling or emit a strict JSON tool call bl
                   ? JSON.stringify(state.output, null, 2)
                   : state?.error || undefined,
               startedAt: seenTools.get(callId)?.startedAt || Date.now(),
-              finishedAt: state?.status === 'completed' || state?.status === 'error' ? Date.now() : undefined,
+              finishedAt:
+                state?.status === 'completed' || state?.status === 'error' ? Date.now() : undefined,
             };
             const isNew = !seenTools.has(callId);
             seenTools.set(callId, tc);
@@ -435,7 +444,6 @@ When using a tool, invoke it via tool calling or emit a strict JSON tool call bl
             reject(new Error(errMsg));
           }
         } catch {
-          // Non-JSON line: emit as text only if it's meaningful output
           if (!line.startsWith('DEBUG') && !line.startsWith('INFO')) {
             emittedText = true;
             emit({
@@ -448,7 +456,7 @@ When using a tool, invoke it via tool calling or emit a strict JSON tool call bl
         }
       };
 
-      child.stdout.on('data', (chunk: Buffer) => {
+      child.stdout?.on('data', (chunk: Buffer) => {
         buffer += chunk.toString('utf-8');
         let idx: number;
         while ((idx = buffer.indexOf('\n')) !== -1) {
@@ -458,7 +466,7 @@ When using a tool, invoke it via tool calling or emit a strict JSON tool call bl
         }
       });
 
-      child.stderr.on('data', (chunk: Buffer) => {
+      child.stderr?.on('data', (chunk: Buffer) => {
         stderr += chunk.toString('utf-8');
       });
 
@@ -507,34 +515,88 @@ When using a tool, invoke it via tool calling or emit a strict JSON tool call bl
 
     const systemPrompt = this.buildSystemPrompt(payload);
     const mcpTools = payload.agentMode !== 'chat' ? this.mcpHost.getAllConnectedTools() : [];
+    const useLazyMcpRouter = mcpTools.length > 40;
+    const thinkingLevel: ThinkingLevel = payload.thinking ?? settings?.defaultThinking ?? 'med';
 
-    // OpenAI-compatible tool definitions
-    const openAiTools =
+    // Filter harness tools (include web_search/web_fetch if webEnabled or harness active)
+    const activeHarnessTools = HARNESS_TOOL_DEFINITIONS.filter((t) => {
+      if ((t.name === 'web_search' || t.name === 'web_fetch') && !payload.webEnabled && payload.agentMode === 'chat') {
+        return false;
+      }
+      return true;
+    });
+
+    const mcpOpenAiTools =
       payload.agentMode !== 'chat'
-        ? [
-            ...HARNESS_TOOL_DEFINITIONS.map((t) => ({
-              type: 'function',
-              function: {
-                name: t.name,
-                description: t.description,
-                parameters: t.input_schema,
+        ? useLazyMcpRouter
+          ? [
+              {
+                type: 'function',
+                function: {
+                  name: 'mcp_search_tools',
+                  description:
+                    'Search connected MCP servers (like local-mcp and 1mcp) for tools matching a keyword or server name, returning tool names, descriptions, and JSON input schemas.',
+                  parameters: {
+                    type: 'object',
+                    properties: {
+                      query: { type: 'string', description: 'Keyword to match tool names/descriptions' },
+                      server: { type: 'string', description: 'Optional MCP server name filter' },
+                    },
+                    required: ['query'],
+                  },
+                },
               },
-            })),
-            ...mcpTools.map((mt) => ({
+              {
+                type: 'function',
+                function: {
+                  name: 'mcp_call_tool',
+                  description: 'Execute any tool from a connected MCP server discovered via mcp_search_tools.',
+                  parameters: {
+                    type: 'object',
+                    properties: {
+                      server: { type: 'string', description: 'Exact serverName' },
+                      tool: { type: 'string', description: 'Exact MCP tool name' },
+                      arguments: { type: 'object', description: 'Arguments matching tool inputSchema' },
+                    },
+                    required: ['server', 'tool'],
+                  },
+                },
+              },
+            ]
+          : mcpTools.map((mt) => ({
               type: 'function',
               function: {
                 name: `mcp__${mt.serverName}__${mt.name}`,
                 description: `[MCP:${mt.serverName}] ${mt.description || ''}`,
                 parameters: mt.inputSchema || { type: 'object', properties: {} },
               },
-            })),
-          ]
-        : undefined;
+            }))
+        : [];
+
+    const includeTools = payload.agentMode !== 'chat' || payload.webEnabled;
+    const harnessDefsToSend =
+      payload.agentMode === 'chat' && payload.webEnabled
+        ? activeHarnessTools.filter((t) => t.name === 'web_search' || t.name === 'web_fetch' || t.name === 'load_skill')
+        : activeHarnessTools;
+
+    const openAiTools = includeTools
+      ? [
+          ...harnessDefsToSend.map((t) => ({
+            type: 'function',
+            function: {
+              name: t.name,
+              description: t.description,
+              parameters: t.input_schema,
+            },
+          })),
+          ...mcpOpenAiTools,
+        ]
+      : undefined;
 
     const conversationMsgs: any[] = [
       { role: 'system', content: systemPrompt },
       ...payload.messages.map((m) => {
-        if (m.attachments?.some((a) => a.dataUrl)) {
+        if (m.attachments?.some((a) => a.dataUrl || a.textContent)) {
           const contentParts: any[] = [{ type: 'text', text: m.content }];
           for (const att of m.attachments) {
             if (att.dataUrl) {
@@ -549,109 +611,55 @@ When using a tool, invoke it via tool calling or emit a strict JSON tool call bl
       }),
     ];
 
-    // Agentic loop (max 8 iterations)
+    const collectedCitations: Array<{ index: number; title: string; url: string; domain: string; snippet?: string }> = [];
     const project = this.storage.getProjectById(payload.projectId);
+
     for (let step = 0; step < 8; step++) {
       if (signal.aborted) break;
 
-      const endpoint = `${providerCfg.baseUrl.replace(/\/$/, '')}/chat/completions`;
-      const headers: Record<string, string> = {
-        'Content-Type': 'application/json',
-      };
-      if (apiKey) headers['Authorization'] = `Bearer ${apiKey}`;
-
-      const body: any = {
-        model: providerId === 'opencode-go' ? modelName : modelName,
-        messages: conversationMsgs,
-        stream: true,
-      };
-      if (openAiTools && openAiTools.length > 0) {
-        body.tools = openAiTools;
-      }
-
-      const res = await fetch(endpoint, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(body),
-        signal,
-      });
-
-      if (!res.ok) {
-        const errText = await res.text();
-        throw new Error(`API Error (${res.status}): ${errText.slice(0, 400)}`);
-      }
-
-      const reader = res.body?.getReader();
-      if (!reader) throw new Error('ReadableStream not supported');
-
-      const decoder = new TextDecoder();
-      let sseBuffer = '';
       let assistantText = '';
-      const toolCallsAcc = new Map<number, { id: string; name: string; argsRaw: string }>();
+      let orderedCalls: Array<{ id: string; name: string; argsRaw: string }> = [];
 
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        sseBuffer += decoder.decode(value, { stream: true });
-
-        let idx: number;
-        while ((idx = sseBuffer.indexOf('\n')) !== -1) {
-          const line = sseBuffer.slice(0, idx).trim();
-          sseBuffer = sseBuffer.slice(idx + 1);
-          if (!line.startsWith('data:')) continue;
-          const dataStr = line.slice(5).trim();
-          if (dataStr === '[DONE]') continue;
-
-          try {
-            const json = JSON.parse(dataStr);
-            const delta = json.choices?.[0]?.delta;
-            if (!delta) continue;
-
-            if (delta.reasoning_content) {
-              emit({
-                conversationId: payload.conversationId,
-                messageId: payload.messageId,
-                type: 'thinking-delta',
-                delta: delta.reasoning_content,
-              });
-            }
-
-            if (delta.content) {
-              assistantText += delta.content;
-              emit({
-                conversationId: payload.conversationId,
-                messageId: payload.messageId,
-                type: 'text-delta',
-                delta: delta.content,
-              });
-            }
-
-            if (Array.isArray(delta.tool_calls)) {
-              for (const tc of delta.tool_calls) {
-                const tcIdx = tc.index ?? 0;
-                const existing = toolCallsAcc.get(tcIdx) || {
-                  id: tc.id || `tc-${Date.now()}-${tcIdx}`,
-                  name: '',
-                  argsRaw: '',
-                };
-                if (tc.id) existing.id = tc.id;
-                if (tc.function?.name) existing.name += tc.function.name;
-                if (tc.function?.arguments) existing.argsRaw += tc.function.arguments;
-                toolCallsAcc.set(tcIdx, existing);
-              }
-            }
-          } catch {
-            // ignore malformed SSE chunk
-          }
-        }
+      if (providerId === 'anthropic') {
+        const res = await this.callAnthropicMessagesStream(
+          providerCfg.baseUrl,
+          apiKey,
+          modelName,
+          systemPrompt,
+          conversationMsgs.slice(1),
+          openAiTools,
+          thinkingLevel,
+          signal,
+          payload,
+          emit
+        );
+        assistantText = res.assistantText;
+        orderedCalls = res.toolCalls;
+      } else {
+        const res = await this.callOpenAiCompatStream(
+          providerId,
+          providerCfg.baseUrl,
+          apiKey,
+          modelName,
+          conversationMsgs,
+          openAiTools,
+          thinkingLevel,
+          signal,
+          payload,
+          emit
+        );
+        assistantText = res.assistantText;
+        orderedCalls = res.toolCalls;
       }
 
-      if (toolCallsAcc.size === 0) {
-        break; // final response finished
+      if (orderedCalls.length === 0 && assistantText) {
+        orderedCalls = parseFallbackToolCalls(assistantText);
       }
 
-      // Append assistant message with tool_calls
-      const orderedCalls = Array.from(toolCallsAcc.values());
+      if (orderedCalls.length === 0) {
+        break;
+      }
+
       conversationMsgs.push({
         role: 'assistant',
         content: assistantText || null,
@@ -662,28 +670,41 @@ When using a tool, invoke it via tool calling or emit a strict JSON tool call bl
         })),
       });
 
-      // Execute each tool call through HarnessEngine or McpHost
       for (const call of orderedCalls) {
         let parsedArgs: Record<string, any> = {};
         try {
           parsedArgs = JSON.parse(call.argsRaw || '{}');
         } catch {}
 
-        const isMcp = call.name.startsWith('mcp__');
+        const isDirectMcp = call.name.startsWith('mcp__');
+        const isLazyMcp = call.name === 'mcp_search_tools' || call.name === 'mcp_call_tool';
         const toolCallItem: any = {
           id: call.id,
           name: call.name,
-          source: isMcp ? 'mcp' : 'harness',
+          source: isDirectMcp || isLazyMcp ? 'mcp' : 'harness',
           args: parsedArgs,
           status: 'running',
           startedAt: Date.now(),
         };
 
-        const needsApproval =
-          payload.agentMode === 'harness-ask' &&
-          !(settings?.autoApproveSafeTools && SAFE_READONLY_TOOLS.has(call.name)) &&
-          !(project?.alwaysAllowedTools?.includes(call.name));
+        const outsideWorkspace = this.harness.isOutsideWorkspaceCall(call.name, parsedArgs, workspaceDir);
+        let newWebDomain: string | null = null;
+        if (call.name === 'web_fetch' && parsedArgs.url) {
+          try {
+            const d = new URL(String(parsedArgs.url)).hostname.replace(/^www\./, '');
+            const approved: string[] = settings?.approvedWebDomains || [];
+            if (!approved.includes(d)) newWebDomain = d;
+          } catch {}
+        }
 
+        const needsApproval =
+          outsideWorkspace ||
+          (payload.agentMode === 'harness-ask' &&
+            (Boolean(newWebDomain) ||
+              (!(settings?.autoApproveSafeTools && SAFE_READONLY_TOOLS.has(call.name)) &&
+                !(project?.alwaysAllowedTools?.includes(call.name)))));
+
+        let allowOutside = false;
         if (needsApproval) {
           toolCallItem.status = 'pending-approval';
           emit({
@@ -712,15 +733,22 @@ When using a tool, invoke it via tool calling or emit a strict JSON tool call bl
             continue;
           }
 
-          if (decision === 'always-allow' && project) {
-            const projects = this.storage.getAllState().projects.map((p: any) =>
-              p.id === project.id
-                ? { ...p, alwaysAllowedTools: [...new Set([...(p.alwaysAllowedTools || []), call.name])] }
-                : p
-            );
-            this.storage.saveProjects(projects);
+          allowOutside = outsideWorkspace;
+          if (decision === 'always-allow') {
+            if (newWebDomain) {
+              const curApproved: string[] = this.storage.getSettings()?.approvedWebDomains || [];
+              if (!curApproved.includes(newWebDomain)) {
+                this.storage.updateSettings({ approvedWebDomains: [...curApproved, newWebDomain] });
+              }
+            } else if (project) {
+              const projects = this.storage.getAllState().projects.map((p: any) =>
+                p.id === project.id
+                  ? { ...p, alwaysAllowedTools: [...new Set([...(p.alwaysAllowedTools || []), call.name])] }
+                  : p
+              );
+              this.storage.saveProjects(projects);
+            }
           }
-
           toolCallItem.status = 'running';
         }
 
@@ -733,9 +761,46 @@ When using a tool, invoke it via tool calling or emit a strict JSON tool call bl
 
         let resultOutput = '';
         let resultDiff: any = undefined;
+        let resultImage: string | undefined = undefined;
         let ok = true;
 
-        if (isMcp) {
+        if (call.name === 'mcp_search_tools') {
+          const query = String(parsedArgs.query || '').toLowerCase();
+          const serverFilter = parsedArgs.server ? String(parsedArgs.server).toLowerCase() : '';
+          const matches = mcpTools
+            .filter((mt) => {
+              if (serverFilter && mt.serverName.toLowerCase() !== serverFilter) return false;
+              if (!query) return true;
+              return (
+                mt.name.toLowerCase().includes(query) ||
+                (mt.description || '').toLowerCase().includes(query) ||
+                mt.serverName.toLowerCase().includes(query)
+              );
+            })
+            .slice(0, 20)
+            .map((mt) => ({
+              server: mt.serverName,
+              tool: mt.name,
+              description: mt.description || '',
+              inputSchema: mt.inputSchema || { type: 'object', properties: {} },
+            }));
+          resultOutput = JSON.stringify(
+            { totalConnectedMcpTools: mcpTools.length, matchCount: matches.length, matches },
+            null,
+            2
+          );
+        } else if (call.name === 'mcp_call_tool') {
+          const serverName = String(parsedArgs.server || '');
+          const mcpToolName = String(parsedArgs.tool || '');
+          const toolArgs =
+            parsedArgs.arguments && typeof parsedArgs.arguments === 'object' ? parsedArgs.arguments : {};
+          try {
+            resultOutput = await this.mcpHost.callTool(serverName, mcpToolName, toolArgs);
+          } catch (e: any) {
+            ok = false;
+            resultOutput = e?.message || String(e);
+          }
+        } else if (isDirectMcp) {
           const [, serverName, ...toolNameParts] = call.name.split('__');
           const mcpToolName = toolNameParts.join('__');
           try {
@@ -744,11 +809,75 @@ When using a tool, invoke it via tool calling or emit a strict JSON tool call bl
             ok = false;
             resultOutput = e?.message || String(e);
           }
+        } else if (call.name === 'load_skill') {
+          const loaded = this.skillRegistry.loadSkill(
+            String(parsedArgs.name || ''),
+            settings?.disabledSkills || []
+          );
+          ok = loaded.found && loaded.enabled;
+          resultOutput = loaded.content;
+        } else if (call.name === 'web_search') {
+          try {
+            const sr = await this.webTools.webSearch(
+              String(parsedArgs.query || ''),
+              Number(parsedArgs.max_results) || 5,
+              settings
+            );
+            resultOutput = sr.formattedText;
+            for (const r of sr.results) {
+              if (!collectedCitations.some((c) => c.url === r.url)) {
+                collectedCitations.push({
+                  index: collectedCitations.length + 1,
+                  title: r.title,
+                  url: r.url,
+                  domain: r.domain,
+                  snippet: r.snippet,
+                });
+              }
+            }
+            if (collectedCitations.length > 0) {
+              emit({
+                conversationId: payload.conversationId,
+                messageId: payload.messageId,
+                type: 'citations',
+                citations: [...collectedCitations],
+              });
+            }
+          } catch (e: any) {
+            ok = false;
+            resultOutput = e?.message || String(e);
+          }
+        } else if (call.name === 'web_fetch') {
+          try {
+            const fetched = await this.webTools.webFetch(
+              String(parsedArgs.url || ''),
+              parsedArgs.extract === 'text' ? 'text' : 'markdown'
+            );
+            resultOutput = fetched.wrappedOutput;
+            if (!collectedCitations.some((c) => c.url === fetched.url)) {
+              collectedCitations.push({
+                index: collectedCitations.length + 1,
+                title: fetched.title,
+                url: fetched.url,
+                domain: fetched.domain,
+              });
+              emit({
+                conversationId: payload.conversationId,
+                messageId: payload.messageId,
+                type: 'citations',
+                citations: [...collectedCitations],
+              });
+            }
+          } catch (e: any) {
+            ok = false;
+            resultOutput = e?.message || String(e);
+          }
         } else {
-          const res = await this.harness.executeTool(call.name, parsedArgs, workspaceDir);
+          const res = await this.harness.executeTool(call.name, parsedArgs, workspaceDir, allowOutside);
           ok = res.success;
           resultOutput = res.output;
           resultDiff = res.diff;
+          resultImage = res.imageDataUrl;
         }
 
         toolCallItem.status = ok ? 'completed' : 'error';
@@ -768,7 +897,410 @@ When using a tool, invoke it via tool calling or emit a strict JSON tool call bl
           tool_call_id: call.id,
           content: resultOutput,
         });
+
+        if (resultImage) {
+          conversationMsgs.push({
+            role: 'user',
+            content: [
+              { type: 'text', text: '[Captured screen snapshot from capture_screen tool]' },
+              { type: 'image_url', image_url: { url: resultImage } },
+            ],
+          });
+        }
       }
     }
+  }
+
+  private async callOpenAiCompatStream(
+    providerId: string,
+    baseUrlRaw: string,
+    apiKey: string,
+    modelName: string,
+    conversationMsgs: any[],
+    openAiTools: any[] | undefined,
+    thinkingLevel: ThinkingLevel,
+    signal: AbortSignal,
+    payload: SendMessagePayload,
+    emit: (event: any) => void
+  ): Promise<{ assistantText: string; toolCalls: Array<{ id: string; name: string; argsRaw: string }> }> {
+    let cleanBase = baseUrlRaw.replace(/\/$/, '');
+    if (providerId === 'gemini' && cleanBase === 'https://generativelanguage.googleapis.com/v1beta') {
+      cleanBase = 'https://generativelanguage.googleapis.com/v1beta/openai';
+    }
+    const endpoint = `${cleanBase}/chat/completions`;
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (apiKey) headers['Authorization'] = `Bearer ${apiKey}`;
+
+    const body: any = {
+      model: modelName,
+      messages: conversationMsgs,
+      stream: true,
+    };
+    if (openAiTools && openAiTools.length > 0) {
+      body.tools = openAiTools;
+    }
+    if (thinkingLevel !== 'off' && (providerId === 'openai' || providerId === 'gemini' || providerId === 'openrouter')) {
+      body.reasoning_effort = thinkingLevel === 'med' ? 'medium' : thinkingLevel;
+    }
+
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(body),
+      signal,
+    });
+
+    if (!res.ok) {
+      const errText = await res.text();
+      throw new Error(`API Error (${res.status}): ${errText.slice(0, 400)}`);
+    }
+
+    const reader = res.body?.getReader();
+    if (!reader) throw new Error('ReadableStream not supported');
+
+    const decoder = new TextDecoder();
+    let sseBuffer = '';
+    let assistantText = '';
+    const toolCallsAcc = new Map<number, { id: string; name: string; argsRaw: string }>();
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      sseBuffer += decoder.decode(value, { stream: true });
+
+      let idx: number;
+      while ((idx = sseBuffer.indexOf('\n')) !== -1) {
+        const line = sseBuffer.slice(0, idx).trim();
+        sseBuffer = sseBuffer.slice(idx + 1);
+        if (!line.startsWith('data:')) continue;
+        const dataStr = line.slice(5).trim();
+        if (dataStr === '[DONE]') continue;
+
+        try {
+          const json = JSON.parse(dataStr);
+          const delta = json.choices?.[0]?.delta;
+          if (!delta) continue;
+
+          if (delta.reasoning_content) {
+            emit({
+              conversationId: payload.conversationId,
+              messageId: payload.messageId,
+              type: 'thinking-delta',
+              delta: delta.reasoning_content,
+            });
+          }
+
+          if (delta.content) {
+            assistantText += delta.content;
+            emit({
+              conversationId: payload.conversationId,
+              messageId: payload.messageId,
+              type: 'text-delta',
+              delta: delta.content,
+            });
+          }
+
+          if (Array.isArray(delta.tool_calls)) {
+            for (const tc of delta.tool_calls) {
+              const tcIdx = tc.index ?? 0;
+              const existing = toolCallsAcc.get(tcIdx) || {
+                id: tc.id || `tc-${Date.now()}-${tcIdx}`,
+                name: '',
+                argsRaw: '',
+              };
+              if (tc.id) existing.id = tc.id;
+              if (tc.function?.name) existing.name += tc.function.name;
+              if (tc.function?.arguments) existing.argsRaw += tc.function.arguments;
+              toolCallsAcc.set(tcIdx, existing);
+            }
+          }
+        } catch {}
+      }
+    }
+
+    return { assistantText, toolCalls: Array.from(toolCallsAcc.values()) };
+  }
+
+  private async callAnthropicMessagesStream(
+    baseUrlRaw: string,
+    apiKey: string,
+    modelName: string,
+    systemPrompt: string,
+    msgs: any[],
+    openAiTools: any[] | undefined,
+    thinkingLevel: ThinkingLevel,
+    signal: AbortSignal,
+    payload: SendMessagePayload,
+    emit: (event: any) => void
+  ): Promise<{ assistantText: string; toolCalls: Array<{ id: string; name: string; argsRaw: string }> }> {
+    const endpoint = `${baseUrlRaw.replace(/\/$/, '')}/messages`;
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      'x-api-key': apiKey,
+      'anthropic-version': '2023-06-01',
+    };
+
+    const anthropicMsgs: any[] = [];
+    for (const m of msgs) {
+      if (m.role === 'tool') {
+        anthropicMsgs.push({
+          role: 'user',
+          content: [{ type: 'tool_result', tool_use_id: m.tool_call_id, content: String(m.content || '') }],
+        });
+      } else if (m.role === 'assistant' && Array.isArray(m.tool_calls)) {
+        const blocks: any[] = [];
+        if (m.content) blocks.push({ type: 'text', text: m.content });
+        for (const tc of m.tool_calls) {
+          let input = {};
+          try { input = JSON.parse(tc.function.arguments || '{}'); } catch {}
+          blocks.push({ type: 'tool_use', id: tc.id, name: tc.function.name, input });
+        }
+        anthropicMsgs.push({ role: 'assistant', content: blocks });
+      } else if (Array.isArray(m.content)) {
+        const blocks = m.content.map((part: any) => {
+          if (part.type === 'image_url' && part.image_url?.url) {
+            const match = String(part.image_url.url).match(/^data:([^;]+);base64,(.+)$/);
+            if (match) {
+              return {
+                type: 'image',
+                source: { type: 'base64', media_type: match[1], data: match[2] },
+              };
+            }
+          }
+          return { type: 'text', text: part.text || '' };
+        });
+        anthropicMsgs.push({ role: m.role === 'assistant' ? 'assistant' : 'user', content: blocks });
+      } else {
+        anthropicMsgs.push({ role: m.role === 'assistant' ? 'assistant' : 'user', content: String(m.content || '') });
+      }
+    }
+
+    const body: any = {
+      model: modelName,
+      max_tokens: 8192,
+      system: systemPrompt,
+      messages: anthropicMsgs,
+      stream: true,
+    };
+
+    if (openAiTools && openAiTools.length > 0) {
+      body.tools = openAiTools.map((t) => ({
+        name: t.function.name,
+        description: t.function.description,
+        input_schema: t.function.parameters || { type: 'object', properties: {} },
+      }));
+    }
+
+    if (thinkingLevel !== 'off') {
+      const budgetMap = { low: 1024, med: 4096, high: 10240 };
+      body.thinking = { type: 'enabled', budget_tokens: budgetMap[thinkingLevel] };
+      body.max_tokens = Math.max(8192, budgetMap[thinkingLevel] + 4096);
+    }
+
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(body),
+      signal,
+    });
+
+    if (!res.ok) {
+      const errText = await res.text();
+      throw new Error(`Anthropic API Error (${res.status}): ${errText.slice(0, 400)}`);
+    }
+
+    const reader = res.body?.getReader();
+    if (!reader) throw new Error('ReadableStream not supported');
+
+    const decoder = new TextDecoder();
+    let sseBuffer = '';
+    let assistantText = '';
+    const blockTools = new Map<number, { id: string; name: string; argsRaw: string }>();
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      sseBuffer += decoder.decode(value, { stream: true });
+
+      let idx: number;
+      while ((idx = sseBuffer.indexOf('\n')) !== -1) {
+        const line = sseBuffer.slice(0, idx).trim();
+        sseBuffer = sseBuffer.slice(idx + 1);
+        if (!line.startsWith('data:')) continue;
+        const dataStr = line.slice(5).trim();
+        if (!dataStr || dataStr === '[DONE]') continue;
+
+        try {
+          const ev = JSON.parse(dataStr);
+          if (ev.type === 'content_block_start' && ev.content_block?.type === 'tool_use') {
+            blockTools.set(ev.index, {
+              id: ev.content_block.id || `ant-tc-${Date.now()}`,
+              name: ev.content_block.name || '',
+              argsRaw: '',
+            });
+          } else if (ev.type === 'content_block_delta') {
+            if (ev.delta?.type === 'text_delta' && ev.delta.text) {
+              assistantText += ev.delta.text;
+              emit({
+                conversationId: payload.conversationId,
+                messageId: payload.messageId,
+                type: 'text-delta',
+                delta: ev.delta.text,
+              });
+            } else if (ev.delta?.type === 'thinking_delta' && ev.delta.thinking) {
+              emit({
+                conversationId: payload.conversationId,
+                messageId: payload.messageId,
+                type: 'thinking-delta',
+                delta: ev.delta.thinking,
+              });
+            } else if (ev.delta?.type === 'input_json_delta' && ev.delta.partial_json) {
+              const cur = blockTools.get(ev.index);
+              if (cur) cur.argsRaw += ev.delta.partial_json;
+            }
+          }
+        } catch {}
+      }
+    }
+
+    return { assistantText, toolCalls: Array.from(blockTools.values()) };
+  }
+
+  async runUtilityPrompt(prompt: string, preferredModel?: string): Promise<string> {
+    const settings = this.storage.getSettings();
+    const model = preferredModel || settings?.defaultModel || 'opencode-go/beam-free';
+    const [providerId, ...rest] = model.split('/');
+    const modelName = rest.join('/') || model;
+    const providerCfg = settings?.providers?.[providerId];
+
+    // Prefer direct API if key is set, else OpenCode CLI
+    if (providerCfg && (providerCfg.apiKey || providerId === 'ollama') && providerId !== 'anthropic') {
+      try {
+        let base = providerCfg.baseUrl.replace(/\/$/, '');
+        if (providerId === 'gemini' && base === 'https://generativelanguage.googleapis.com/v1beta') {
+          base = 'https://generativelanguage.googleapis.com/v1beta/openai';
+        }
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        if (providerCfg.apiKey) headers['Authorization'] = `Bearer ${providerCfg.apiKey}`;
+        const res = await fetch(`${base}/chat/completions`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            model: modelName,
+            messages: [{ role: 'user', content: prompt }],
+            stream: false,
+          }),
+          signal: AbortSignal.timeout(20000),
+        });
+        if (res.ok) {
+          const json: any = await res.json();
+          const txt = json?.choices?.[0]?.message?.content;
+          if (txt) return String(txt).trim();
+        }
+      } catch {}
+    }
+
+    const bin = this.getOpenCodeBinaryPath();
+    const cliModel = model.startsWith('opencode-go/') ? model : 'opencode-go/beam-free';
+    return new Promise((resolve) => {
+      try {
+        const child = this.spawnBinary(
+          bin,
+          ['run', '--format', 'json', '--model', cliModel, prompt],
+          { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true }
+        );
+        let buf = '';
+        let collected = '';
+        const timer = setTimeout(() => {
+          try { child.kill(); } catch {}
+          resolve(collected.trim());
+        }, 20000);
+        child.stdout?.on('data', (d: Buffer) => {
+          buf += d.toString('utf-8');
+          let idx: number;
+          while ((idx = buf.indexOf('\n')) !== -1) {
+            const line = buf.slice(0, idx).trim();
+            buf = buf.slice(idx + 1);
+            if (!line) continue;
+            try {
+              const ev = JSON.parse(line);
+              const part = ev.part || ev.data || ev;
+              if (ev.type === 'text' || part?.type === 'text') {
+                collected += part?.text ?? part?.delta ?? ev.text ?? '';
+              }
+            } catch {}
+          }
+        });
+        child.on('close', () => {
+          clearTimeout(timer);
+          resolve(collected.trim());
+        });
+        child.on('error', () => {
+          clearTimeout(timer);
+          resolve('');
+        });
+      } catch {
+        resolve('');
+      }
+    });
+  }
+
+  async generateChatTitle(firstUserMsg: string, firstAssistantMsg: string, model?: string): Promise<string> {
+    const prompt = this.promptComposer.buildAutoTitlePrompt(firstUserMsg, firstAssistantMsg);
+    const raw = await this.runUtilityPrompt(prompt, model);
+    const cleaned = raw
+      .replace(/^["'`]+|["'`.,!?:;]+$/g, '')
+      .split(/\r?\n/)[0]
+      .trim();
+    if (!cleaned) {
+      return firstUserMsg.slice(0, 42).trim() || 'New Chat';
+    }
+    const words = cleaned.split(/\s+/).slice(0, 6);
+    return words.join(' ');
+  }
+
+  async extractMemories(transcript: string, model?: string): Promise<{
+    add: Array<{ text: string; scope: 'global' | 'project' }>;
+    update: Array<{ id: string; text: string }>;
+    delete: string[];
+  }> {
+    const existing = this.memoryService.list();
+    const prompt = this.promptComposer.buildMemoryExtractionPrompt(existing, transcript);
+    const raw = await this.runUtilityPrompt(prompt, model);
+    const empty = { add: [], update: [], delete: [] };
+    if (!raw) return empty;
+    try {
+      const jsonMatch = raw.match(/\{[\s\S]*\}/);
+      if (!jsonMatch) return empty;
+      const parsed = JSON.parse(jsonMatch[0]);
+      return {
+        add: Array.isArray(parsed.add) ? parsed.add : [],
+        update: Array.isArray(parsed.update) ? parsed.update : [],
+        delete: Array.isArray(parsed.delete) ? parsed.delete : [],
+      };
+    } catch {
+      return empty;
+    }
+  }
+
+  async generateStyleFromSample(sample: string, model?: string): Promise<string> {
+    const prompt = this.promptComposer.buildStyleFromSamplePrompt(sample);
+    return (await this.runUtilityPrompt(prompt, model)) || '';
+  }
+
+  async generateSkillFromDescription(
+    description: string,
+    model?: string
+  ): Promise<{ name: string; description: string; instructions: string }> {
+    const prompt = this.promptComposer.buildSkillCreationPrompt(description);
+    const raw = (await this.runUtilityPrompt(prompt, model)) || '';
+    const cleaned = raw.replace(/^```(?:markdown|md)?\r?\n|\r?\n```$/gi, '').trim();
+    const nameMatch = cleaned.match(/name:\s*([a-z0-9-]+)/i);
+    const descMatch = cleaned.match(/description:\s*([^\r\n]+)/i);
+    return {
+      name: nameMatch?.[1]?.toLowerCase() || `skill-${Date.now()}`,
+      description: descMatch?.[1]?.replace(/^["']|["']$/g, '').trim() || description.slice(0, 160),
+      instructions: cleaned,
+    };
   }
 }

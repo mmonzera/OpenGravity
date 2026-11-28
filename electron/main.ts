@@ -5,6 +5,10 @@ import { StorageManager } from './storage';
 import { HarnessEngine } from './harness-engine';
 import { McpHost } from './mcp-host';
 import { OpenCodeBridge } from './opencode-bridge';
+import { MemoryService } from './memory-service';
+import { SkillRegistry } from './skill-registry';
+import { WebTools } from './web-tools';
+import { PromptComposer } from './prompt-composer';
 
 let mainWindow: BrowserWindow | null = null;
 let spotlightWindow: BrowserWindow | null = null;
@@ -12,6 +16,10 @@ let spotlightWindow: BrowserWindow | null = null;
 let storage: StorageManager;
 let harness: HarnessEngine;
 let mcpHost: McpHost;
+let memoryService: MemoryService;
+let skillRegistry: SkillRegistry;
+let webTools: WebTools;
+let promptComposer: PromptComposer;
 let bridge: OpenCodeBridge;
 
 const isDev = process.env.NODE_ENV === 'development';
@@ -41,7 +49,7 @@ function createMainWindow() {
     minWidth: 920,
     minHeight: 620,
     frame: false,
-    backgroundColor: '#191918',
+    backgroundColor: '#262624',
     icon: getAppIconPath(),
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -151,6 +159,8 @@ function registerIpcHandlers() {
     registerGlobalShortcut(updated.spotlightShortcut || 'Alt+Space');
     return updated;
   });
+  ipcMain.handle('state:migration-info', () => storage.getMigrationInfo());
+  ipcMain.handle('state:rollback-migration', () => storage.rollbackToLegacyJson());
 
   // OpenCode Go Bridge
   ipcMain.handle('opencode:health', () => bridge.checkOpencodeHealth());
@@ -166,6 +176,9 @@ function registerIpcHandlers() {
     bridge.cancelStream(conversationId);
     return true;
   });
+  ipcMain.handle('chat:generate-title', (_, { firstUserMsg, firstAssistantMsg, model }) =>
+    bridge.generateChatTitle(firstUserMsg, firstAssistantMsg, model)
+  );
 
   // Harness
   ipcMain.handle('harness:resolve-permission', (_, { toolCallId, decision }) => {
@@ -226,7 +239,7 @@ function registerIpcHandlers() {
     return res.filePath;
   });
 
-  // MCP Host
+  // MCP Host & 1MCP Hub
   ipcMain.handle('mcp:list-servers', () => mcpHost.listServers());
   ipcMain.handle('mcp:reload', () => mcpHost.loadConfigs());
   ipcMain.handle('mcp:connect', (_, name: string) => mcpHost.connectServer(name));
@@ -237,6 +250,56 @@ function registerIpcHandlers() {
   ipcMain.handle('mcp:add-server', (_, payload) => mcpHost.addServerToOpenCode(payload));
   ipcMain.handle('mcp:toggle-disabled', (_, { name, disabled }) =>
     mcpHost.toggleServerDisabled(name, disabled)
+  );
+  ipcMain.handle('mcp:list-hub', () => mcpHost.listHubServers());
+  ipcMain.handle('mcp:add-hub-server', (_, payload) => mcpHost.addHubServer(payload));
+  ipcMain.handle('mcp:toggle-hub-server', (_, { name, disabled }) =>
+    mcpHost.toggleHubServer(name, disabled)
+  );
+
+  // Memory Service
+  ipcMain.handle('memory:list', (_, projectId?: string) => memoryService.list(projectId));
+  ipcMain.handle('memory:add', (_, payload) => memoryService.add(payload));
+  ipcMain.handle('memory:update', (_, { id, text }) => memoryService.update(id, text));
+  ipcMain.handle('memory:delete', (_, id: string) => memoryService.delete(id));
+  ipcMain.handle('memory:toggle', (_, { id, disabled }) => memoryService.toggle(id, disabled));
+  ipcMain.handle('memory:extract', (_, { transcript, model }) =>
+    bridge.extractMemories(transcript, model)
+  );
+
+  // Skills Registry
+  ipcMain.handle('skills:list', () =>
+    skillRegistry.listSkills(storage.getSettings()?.disabledSkills || [])
+  );
+  ipcMain.handle('skills:toggle', (_, { name, enabled }) => {
+    const current: string[] = storage.getSettings()?.disabledSkills || [];
+    const next = enabled
+      ? current.filter((n) => n !== name)
+      : Array.from(new Set([...current, name]));
+    storage.updateSettings({ disabledSkills: next });
+    return skillRegistry.listSkills(next);
+  });
+  ipcMain.handle('skills:save', (_, payload) => {
+    skillRegistry.saveSkill(payload);
+    return skillRegistry.listSkills(storage.getSettings()?.disabledSkills || []);
+  });
+  ipcMain.handle('skills:delete', (_, name: string) => {
+    skillRegistry.deleteSkill(name);
+    return skillRegistry.listSkills(storage.getSettings()?.disabledSkills || []);
+  });
+  ipcMain.handle('skills:load', (_, name: string) =>
+    skillRegistry.loadSkill(name, storage.getSettings()?.disabledSkills || [])
+  );
+  ipcMain.handle('skills:generate', (_, { description, model }) =>
+    bridge.generateSkillFromDescription(description, model)
+  );
+
+  // Styles CRUD
+  ipcMain.handle('styles:list', () => storage.listStyles());
+  ipcMain.handle('styles:save', (_, payload) => storage.saveStyle(payload));
+  ipcMain.handle('styles:delete', (_, id: string) => storage.deleteStyle(id));
+  ipcMain.handle('styles:generate-from-sample', (_, { sample, model }) =>
+    bridge.generateStyleFromSample(sample, model)
   );
 }
 
@@ -257,7 +320,19 @@ app.whenReady().then(async () => {
   harness = new HarnessEngine();
   mcpHost = new McpHost();
   mcpHost.loadConfigs();
-  bridge = new OpenCodeBridge(storage, harness, mcpHost);
+  memoryService = new MemoryService(storage.getDatabase());
+  skillRegistry = new SkillRegistry();
+  webTools = new WebTools();
+  promptComposer = new PromptComposer();
+  bridge = new OpenCodeBridge(
+    storage,
+    harness,
+    mcpHost,
+    memoryService,
+    skillRegistry,
+    webTools,
+    promptComposer
+  );
 
   registerIpcHandlers();
 
@@ -265,6 +340,8 @@ app.whenReady().then(async () => {
     const health = await bridge.checkOpencodeHealth();
     const models = await bridge.listModels();
     const servers = mcpHost.listServers();
+    const styles = storage.listStyles();
+    const skills = skillRegistry.listSkills(storage.getSettings()?.disabledSkills || []);
     console.log(
       JSON.stringify(
         {
@@ -273,11 +350,15 @@ app.whenReady().then(async () => {
           modelCount: models.length,
           sampleModels: models.slice(0, 5).map((m: any) => m.id),
           mcpServers: servers.map((s) => ({ name: s.name, source: s.source })),
+          stylesCount: styles.length,
+          skillsCount: skills.length,
+          migrationInfo: storage.getMigrationInfo(),
         },
         null,
         2
       )
     );
+    storage.close();
     app.exit(0);
     return;
   }
@@ -296,6 +377,7 @@ app.whenReady().then(async () => {
 app.on('will-quit', () => {
   globalShortcut.unregisterAll();
   mcpHost?.disconnectAll();
+  storage?.close();
 });
 
 app.on('window-all-closed', () => {

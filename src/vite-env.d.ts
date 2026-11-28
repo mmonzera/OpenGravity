@@ -8,10 +8,17 @@ export interface OpenGravityAPI {
   saveConversations: (conversations: any[]) => Promise<boolean>;
   saveProjects: (projects: any[]) => Promise<boolean>;
   updateSettings: (settings: any) => Promise<any>;
+  stateMigrationInfo: () => Promise<{ dbPath: string; hasBackup: boolean; migratedV1: boolean }>;
+  stateRollbackMigration: () => Promise<any>;
   checkOpencodeHealth: () => Promise<{ available: boolean; version: string; binaryPath: string }>;
   listModels: () => Promise<any[]>;
   sendMessage: (payload: any) => Promise<{ started: boolean }>;
   cancelChat: (conversationId: string) => Promise<boolean>;
+  chatGenerateTitle: (payload: {
+    firstUserMsg: string;
+    firstAssistantMsg: string;
+    model?: string;
+  }) => Promise<string>;
   onStreamEvent: (callback: (event: any) => void) => () => void;
   onSpotlightTransfer: (
     callback: (data: { prompt: string; attachmentDataUrl?: string }) => void
@@ -32,6 +39,40 @@ export interface OpenGravityAPI {
   mcpCallTool: (serverName: string, toolName: string, args: Record<string, any>) => Promise<string>;
   mcpAddServer: (payload: any) => Promise<any[]>;
   mcpToggleDisabled: (name: string, disabled: boolean) => Promise<any[]>;
+  mcpListHub: () => Promise<any>;
+  mcpAddHubServer: (payload: any) => Promise<any>;
+  mcpToggleHubServer: (name: string, disabled: boolean) => Promise<any>;
+  memoryList: (projectId?: string) => Promise<any[]>;
+  memoryAdd: (payload: {
+    text: string;
+    scope: 'global' | 'project';
+    projectId?: string;
+    source?: 'auto' | 'manual';
+    convId?: string;
+  }) => Promise<any>;
+  memoryUpdate: (id: string, text: string) => Promise<any>;
+  memoryDelete: (id: string) => Promise<boolean>;
+  memoryToggle: (id: string, disabled: boolean) => Promise<any>;
+  memoryExtract: (payload: {
+    transcript: string;
+    projectId?: string;
+    convId?: string;
+    model?: string;
+  }) => Promise<{ add: Array<{ text: string; scope: 'global' | 'project' }>; update: Array<{ id: string; text: string }>; delete: string[] }>;
+  skillsList: () => Promise<any[]>;
+  skillsToggle: (name: string, enabled: boolean) => Promise<any[]>;
+  skillsSave: (payload: { name: string; description: string; instructions: string }) => Promise<any[]>;
+  skillsDelete: (name: string) => Promise<any[]>;
+  skillsLoad: (name: string) => Promise<any>;
+  skillsGenerate: (payload: { description: string; model?: string }) => Promise<{
+    name: string;
+    description: string;
+    instructions: string;
+  }>;
+  stylesList: () => Promise<any[]>;
+  stylesSave: (payload: { id?: string; name: string; instructions: string }) => Promise<any[]>;
+  stylesDelete: (id: string) => Promise<any[]>;
+  stylesGenerateFromSample: (payload: { sample: string; model?: string }) => Promise<string>;
 }
 
 declare global {

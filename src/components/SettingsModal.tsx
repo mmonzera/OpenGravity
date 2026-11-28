@@ -1,24 +1,110 @@
-import React, { useState } from 'react';
-import { X, Cpu, KeyRound, Shield, Palette, CheckCircle2 } from 'lucide-react';
-import { AppSettings, ModelOption, ProviderId } from '../types';
+import React, { useEffect, useState } from 'react';
+import {
+  X,
+  Cpu,
+  KeyRound,
+  Shield,
+  Palette,
+  CheckCircle2,
+  Brain,
+  Sparkles,
+  Paintbrush,
+  Plug,
+  Trash2,
+  Plus,
+  RotateCcw,
+  Wand2,
+} from 'lucide-react';
+import {
+  AppSettings,
+  MemoryItem,
+  ModelOption,
+  ProviderId,
+  SkillItem,
+  StyleItem,
+} from '../types';
+
+export type SettingsTab =
+  | 'general'
+  | 'capabilities'
+  | 'styles'
+  | 'skills'
+  | 'providers'
+  | 'connectors'
+  | 'developer';
 
 interface SettingsModalProps {
   settings: AppSettings;
+  initialTab?: SettingsTab;
   models: ModelOption[];
   opencodeHealth: { available: boolean; version: string; binaryPath: string };
+  memories: MemoryItem[];
+  skills: SkillItem[];
+  styles: StyleItem[];
+  onRefreshMemories: () => void;
+  onRefreshSkills: () => void;
+  onRefreshStyles: () => void;
+  onOpenMcpModal: () => void;
   onSave: (settings: AppSettings) => void;
   onClose: () => void;
 }
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   settings,
+  initialTab = 'general',
   models,
   opencodeHealth,
+  memories,
+  skills,
+  styles,
+  onRefreshMemories,
+  onRefreshSkills,
+  onRefreshStyles,
+  onOpenMcpModal,
   onSave,
   onClose,
 }) => {
   const [draft, setDraft] = useState<AppSettings>(JSON.parse(JSON.stringify(settings)));
-  const [tab, setTab] = useState<'opencode' | 'providers' | 'harness' | 'appearance'>('opencode');
+  const [tab, setTab] = useState<SettingsTab>(initialTab);
+
+  // Memory local UI
+  const [newMemText, setNewMemText] = useState('');
+  const [editingMemId, setEditingMemId] = useState<string | null>(null);
+  const [editingMemText, setEditingMemText] = useState('');
+  const [memError, setMemError] = useState('');
+
+  // Styles local UI
+  const [newStyleName, setNewStyleName] = useState('');
+  const [newStyleInstructions, setNewStyleInstructions] = useState('');
+  const [sampleText, setSampleText] = useState('');
+  const [styleBusy, setStyleBusy] = useState(false);
+
+  // Skills local UI
+  const [newSkillPrompt, setNewSkillPrompt] = useState('');
+  const [skillName, setSkillName] = useState('');
+  const [skillDesc, setSkillDesc] = useState('');
+  const [skillBody, setSkillBody] = useState('');
+  const [skillBusy, setSkillBusy] = useState(false);
+
+  // Developer migration info
+  const [migrationInfo, setMigrationInfo] = useState<{
+    dbPath: string;
+    hasBackup: boolean;
+    migratedV1: boolean;
+  } | null>(null);
+
+  useEffect(() => {
+    setTab(initialTab);
+  }, [initialTab]);
+
+  useEffect(() => {
+    window.openGravity.stateMigrationInfo().then(setMigrationInfo);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
 
   const updateProvider = (id: ProviderId, patch: Partial<AppSettings['providers'][ProviderId]>) => {
     setDraft((prev) => ({
@@ -30,13 +116,87 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     }));
   };
 
-  React.useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
+  const handleAddMemory = async () => {
+    if (!newMemText.trim()) return;
+    setMemError('');
+    try {
+      await window.openGravity.memoryAdd({
+        text: newMemText.trim(),
+        scope: 'global',
+        source: 'manual',
+      });
+      setNewMemText('');
+      onRefreshMemories();
+    } catch (e: any) {
+      setMemError(e?.message || String(e));
+    }
+  };
+
+  const handleSaveStyleFromSample = async () => {
+    if (!sampleText.trim()) return;
+    setStyleBusy(true);
+    try {
+      const instructions = await window.openGravity.stylesGenerateFromSample({
+        sample: sampleText.trim(),
+        model: draft.defaultModel,
+      });
+      if (instructions) setNewStyleInstructions(instructions);
+    } finally {
+      setStyleBusy(false);
+    }
+  };
+
+  const handleSaveCustomStyle = async () => {
+    if (!newStyleName.trim() || !newStyleInstructions.trim()) return;
+    await window.openGravity.stylesSave({
+      name: newStyleName.trim(),
+      instructions: newStyleInstructions.trim(),
+    });
+    setNewStyleName('');
+    setNewStyleInstructions('');
+    setSampleText('');
+    onRefreshStyles();
+  };
+
+  const handleGenerateSkill = async () => {
+    if (!newSkillPrompt.trim()) return;
+    setSkillBusy(true);
+    try {
+      const gen = await window.openGravity.skillsGenerate({
+        description: newSkillPrompt.trim(),
+        model: draft.defaultModel,
+      });
+      setSkillName(gen.name);
+      setSkillDesc(gen.description);
+      setSkillBody(gen.instructions);
+    } finally {
+      setSkillBusy(false);
+    }
+  };
+
+  const handleSaveSkill = async () => {
+    if (!skillName.trim() || !skillBody.trim()) return;
+    await window.openGravity.skillsSave({
+      name: skillName.trim(),
+      description: skillDesc.trim() || skillName.trim(),
+      instructions: skillBody.trim(),
+    });
+    setSkillName('');
+    setSkillDesc('');
+    setSkillBody('');
+    setNewSkillPrompt('');
+    onRefreshSkills();
+  };
+
+  const navTabs: Array<{ id: SettingsTab; label: string; icon: React.FC<{ className?: string }> }> = [
+    { id: 'general', label: 'General', icon: Palette },
+    { id: 'capabilities', label: 'Capabilities', icon: Brain },
+    { id: 'styles', label: 'Styles', icon: Paintbrush },
+    { id: 'skills', label: 'Skills', icon: Sparkles },
+    { id: 'providers', label: 'Providers', icon: KeyRound },
+    { id: 'connectors', label: 'Connectors (MCP)', icon: Plug },
+    { id: 'developer', label: 'Developer', icon: Cpu },
+  ];
 
   return (
     <div
@@ -45,14 +205,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="flex h-[80vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-claude-borderStrong bg-claude-sidebar shadow-2xl"
+        role="dialog"
+        aria-label="Settings"
+        className="flex h-[88vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-claude-borderStrong bg-claude-sidebar shadow-2xl"
       >
         {/* Header */}
-        <div className="flex items-center justify-between border-b border-claude-border px-5 py-3.5">
-          <div className="font-serif text-lg font-medium text-claude-text">Settings</div>
+        <div className="flex items-center justify-between border-b border-claude-border px-6 py-4">
+          <div className="font-serif text-xl font-medium text-claude-text">Settings</div>
           <button
             type="button"
             onClick={onClose}
+            aria-label="Close settings"
             className="rounded-lg p-1.5 text-claude-textMuted hover:bg-claude-surfaceHover hover:text-claude-text"
           >
             <X className="h-4 w-4" />
@@ -60,257 +223,657 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         </div>
 
         <div className="flex flex-1 overflow-hidden">
-          {/* Tabs */}
-          <div className="w-48 shrink-0 space-y-1 border-r border-claude-border bg-claude-bg/40 p-3 text-xs">
-            <button
-              type="button"
-              onClick={() => setTab('opencode')}
-              className={`flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left ${
-                tab === 'opencode'
-                  ? 'bg-claude-accentSoft font-medium text-claude-accent'
-                  : 'text-claude-textSecondary hover:bg-claude-surfaceHover'
-              }`}
-            >
-              <Cpu className="h-3.5 w-3.5" /> OpenCode Go
-            </button>
-            <button
-              type="button"
-              onClick={() => setTab('providers')}
-              className={`flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left ${
-                tab === 'providers'
-                  ? 'bg-claude-accentSoft font-medium text-claude-accent'
-                  : 'text-claude-textSecondary hover:bg-claude-surfaceHover'
-              }`}
-            >
-              <KeyRound className="h-3.5 w-3.5" /> API Providers
-            </button>
-            <button
-              type="button"
-              onClick={() => setTab('harness')}
-              className={`flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left ${
-                tab === 'harness'
-                  ? 'bg-claude-accentSoft font-medium text-claude-accent'
-                  : 'text-claude-textSecondary hover:bg-claude-surfaceHover'
-              }`}
-            >
-              <Shield className="h-3.5 w-3.5" /> Agent Harness
-            </button>
-            <button
-              type="button"
-              onClick={() => setTab('appearance')}
-              className={`flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left ${
-                tab === 'appearance'
-                  ? 'bg-claude-accentSoft font-medium text-claude-accent'
-                  : 'text-claude-textSecondary hover:bg-claude-surfaceHover'
-              }`}
-            >
-              <Palette className="h-3.5 w-3.5" /> Appearance & Profile
-            </button>
-          </div>
+          {/* Left Navigation */}
+          <nav className="w-56 shrink-0 space-y-1 border-r border-claude-border bg-claude-bg/30 p-3 text-xs">
+            {navTabs.map((item) => {
+              const Icon = item.icon;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setTab(item.id)}
+                  className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left transition ${
+                    tab === item.id
+                      ? 'bg-claude-surface font-medium text-claude-text'
+                      : 'text-claude-textSecondary hover:bg-claude-surfaceHover hover:text-claude-text'
+                  }`}
+                >
+                  <Icon className={`h-4 w-4 ${tab === item.id ? 'text-claude-accent' : 'text-claude-textMuted'}`} />
+                  <span>{item.label}</span>
+                </button>
+              );
+            })}
+          </nav>
 
-          {/* Body */}
-          <div className="flex-1 space-y-4 overflow-y-auto p-5 text-xs">
-            {tab === 'opencode' && (
-              <>
-                <div className="rounded-xl border border-claude-border bg-claude-surface p-4">
-                  <div className="flex items-center justify-between">
-                    <div className="font-medium text-claude-text">OpenCode Go CLI Bridge</div>
-                    <span
-                      className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] ${
-                        opencodeHealth.available
-                          ? 'bg-emerald-500/15 text-emerald-400'
-                          : 'bg-amber-500/15 text-amber-400'
-                      }`}
-                    >
-                      <CheckCircle2 className="h-3 w-3" />
-                      {opencodeHealth.available ? opencodeHealth.version : 'Not detected'}
-                    </span>
-                  </div>
-                  <div className="mt-1 font-mono text-[11px] text-claude-textMuted">
-                    {opencodeHealth.binaryPath}
-                  </div>
-                </div>
-
-                <div>
-                  <label className="mb-1 block font-medium text-claude-textSecondary">
-                    OpenCode Binary Path
-                  </label>
-                  <input
-                    value={draft.opencodeBinaryPath}
-                    onChange={(e) => setDraft({ ...draft, opencodeBinaryPath: e.target.value })}
-                    className="w-full rounded-xl border border-claude-border bg-claude-input px-3 py-2 font-mono text-xs text-claude-text"
-                  />
-                </div>
-
-                <div>
-                  <label className="mb-1 block font-medium text-claude-textSecondary">
-                    Default Model
-                  </label>
-                  <select
-                    value={draft.defaultModel}
-                    onChange={(e) => setDraft({ ...draft, defaultModel: e.target.value })}
-                    className="w-full rounded-xl border border-claude-border bg-claude-input px-3 py-2 text-xs text-claude-text"
-                  >
-                    {models.map((m) => (
-                      <option key={m.id} value={m.id}>
-                        {m.label} ({m.id})
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <label className="flex items-center gap-2.5 rounded-xl border border-claude-border bg-claude-surface p-3">
-                  <input
-                    type="checkbox"
-                    checked={draft.useOpencodeCliPrimary}
-                    onChange={(e) =>
-                      setDraft({ ...draft, useOpencodeCliPrimary: e.target.checked })
-                    }
-                    className="accent-claude-accent"
-                  />
-                  <div>
-                    <div className="font-medium text-claude-text">
-                      Prefer OpenCode Go CLI (`opencode run --format json`)
+          {/* Right Content */}
+          <div className="flex-1 overflow-y-auto bg-claude-bg p-6 text-xs">
+            <div className="mx-auto max-w-2xl space-y-5">
+              {tab === 'general' && (
+                <>
+                  <div className="space-y-4 rounded-xl border border-claude-border bg-claude-surface p-4">
+                    <div className="text-sm font-medium text-claude-text">Profile &amp; Appearance</div>
+                    <div>
+                      <label className="mb-1 block text-claude-textSecondary">Display Name</label>
+                      <input
+                        value={draft.userName}
+                        onChange={(e) => setDraft({ ...draft, userName: e.target.value })}
+                        className="w-full rounded-xl border border-claude-border bg-claude-input px-3 py-2 text-xs text-claude-text"
+                      />
                     </div>
-                    <div className="text-[11px] text-claude-textMuted">
-                      Uses your authenticated OpenCode Go session &amp; tools automatically when no override API key is entered.
+                    <div>
+                      <label className="mb-1.5 block text-claude-textSecondary">Theme</label>
+                      <div className="grid grid-cols-2 gap-3">
+                        {(['dark', 'light'] as const).map((t) => (
+                          <button
+                            key={t}
+                            type="button"
+                            onClick={() => setDraft({ ...draft, theme: t })}
+                            className={`rounded-xl border p-3 text-left capitalize transition ${
+                              draft.theme === t
+                                ? 'border-claude-accent bg-claude-accentSoft font-medium text-claude-accent'
+                                : 'border-claude-border bg-claude-bg/40 text-claude-textSecondary'
+                            }`}
+                          >
+                            {t} Mode
+                          </button>
+                        ))}
+                      </div>
                     </div>
                   </div>
-                </label>
-              </>
-            )}
 
-            {tab === 'providers' && (
-              <div className="space-y-3">
-                {Object.values(draft.providers).map((p) => (
-                  <div
-                    key={p.id}
-                    className="space-y-2 rounded-xl border border-claude-border bg-claude-surface p-3.5"
-                  >
+                  <div className="space-y-4 rounded-xl border border-claude-border bg-claude-surface p-4">
+                    <div className="text-sm font-medium text-claude-text">Defaults &amp; Shortcuts</div>
+                    <div>
+                      <label className="mb-1 block text-claude-textSecondary">Default Model</label>
+                      <select
+                        value={draft.defaultModel}
+                        onChange={(e) => setDraft({ ...draft, defaultModel: e.target.value })}
+                        className="w-full rounded-xl border border-claude-border bg-claude-input px-3 py-2 text-xs text-claude-text"
+                      >
+                        {models.map((m) => (
+                          <option key={m.id} value={m.id}>
+                            {m.label} ({m.id})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-claude-textSecondary">
+                        Global Quick Launcher Shortcut
+                      </label>
+                      <input
+                        value={draft.spotlightShortcut}
+                        onChange={(e) => setDraft({ ...draft, spotlightShortcut: e.target.value })}
+                        className="w-full rounded-xl border border-claude-border bg-claude-input px-3 py-2 font-mono text-xs text-claude-text"
+                      />
+                    </div>
+                  </div>
+                </>
+              )}
+
+              {tab === 'capabilities' && (
+                <>
+                  {/* Thinking & Agent Defaults */}
+                  <div className="space-y-3 rounded-xl border border-claude-border bg-claude-surface p-4">
+                    <div className="text-sm font-medium text-claude-text">Reasoning &amp; Harness</div>
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <div>
+                        <label className="mb-1 block text-claude-textSecondary">Default Thinking Level</label>
+                        <select
+                          value={draft.defaultThinking}
+                          onChange={(e) =>
+                            setDraft({ ...draft, defaultThinking: e.target.value as any })
+                          }
+                          className="w-full rounded-xl border border-claude-border bg-claude-input px-3 py-2 text-xs text-claude-text"
+                        >
+                          <option value="off">Off</option>
+                          <option value="low">Low</option>
+                          <option value="med">Medium</option>
+                          <option value="high">High</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-claude-textSecondary">Default Agent Mode</label>
+                        <select
+                          value={draft.defaultAgentMode}
+                          onChange={(e) =>
+                            setDraft({ ...draft, defaultAgentMode: e.target.value as any })
+                          }
+                          className="w-full rounded-xl border border-claude-border bg-claude-input px-3 py-2 text-xs text-claude-text"
+                        >
+                          <option value="chat">Chat + Artifacts</option>
+                          <option value="harness-ask">Agent Harness (Ask)</option>
+                          <option value="harness-auto">Agent Harness (Auto)</option>
+                        </select>
+                      </div>
+                    </div>
+                    <label className="flex items-center gap-2.5 pt-1">
+                      <input
+                        type="checkbox"
+                        checked={draft.autoApproveSafeTools}
+                        onChange={(e) =>
+                          setDraft({ ...draft, autoApproveSafeTools: e.target.checked })
+                        }
+                        className="accent-claude-accent"
+                      />
+                      <span className="text-claude-textSecondary">
+                        Auto-approve read-only tools inside active workspace
+                      </span>
+                    </label>
+                  </div>
+
+                  {/* Web Search Settings */}
+                  <div className="space-y-3 rounded-xl border border-claude-border bg-claude-surface p-4">
+                    <div className="text-sm font-medium text-claude-text">Web Search &amp; Fetch</div>
+                    <div>
+                      <label className="mb-1 block text-claude-textSecondary">Search Provider</label>
+                      <select
+                        value={draft.webSearchProvider}
+                        onChange={(e) =>
+                          setDraft({ ...draft, webSearchProvider: e.target.value as any })
+                        }
+                        className="w-full rounded-xl border border-claude-border bg-claude-input px-3 py-2 text-xs text-claude-text"
+                      >
+                        <option value="duckduckgo">DuckDuckGo HTML (No API Key)</option>
+                        <option value="searxng">SearXNG (Self-hosted)</option>
+                        <option value="brave">Brave Search API</option>
+                        <option value="tavily">Tavily Search API</option>
+                      </select>
+                    </div>
+                    {draft.webSearchProvider === 'searxng' && (
+                      <input
+                        value={draft.searxngUrl}
+                        onChange={(e) => setDraft({ ...draft, searxngUrl: e.target.value })}
+                        placeholder="http://localhost:8080"
+                        className="w-full rounded-xl border border-claude-border bg-claude-input px-3 py-2 font-mono text-xs text-claude-text"
+                      />
+                    )}
+                    {draft.webSearchProvider === 'brave' && (
+                      <input
+                        type="password"
+                        value={draft.braveApiKey}
+                        onChange={(e) => setDraft({ ...draft, braveApiKey: e.target.value })}
+                        placeholder="Brave Search API Key"
+                        className="w-full rounded-xl border border-claude-border bg-claude-input px-3 py-2 font-mono text-xs text-claude-text"
+                      />
+                    )}
+                    {draft.webSearchProvider === 'tavily' && (
+                      <input
+                        type="password"
+                        value={draft.tavilyApiKey}
+                        onChange={(e) => setDraft({ ...draft, tavilyApiKey: e.target.value })}
+                        placeholder="Tavily API Key (tvly-...)"
+                        className="w-full rounded-xl border border-claude-border bg-claude-input px-3 py-2 font-mono text-xs text-claude-text"
+                      />
+                    )}
+                  </div>
+
+                  {/* Memory Management */}
+                  <div className="space-y-3 rounded-xl border border-claude-border bg-claude-surface p-4">
                     <div className="flex items-center justify-between">
-                      <span className="font-medium text-claude-text">{p.name}</span>
-                      <label className="flex items-center gap-1.5 text-[11px] text-claude-textSecondary">
+                      <div>
+                        <div className="text-sm font-medium text-claude-text">Long-Term Memory</div>
+                        <div className="text-[11px] text-claude-textMuted">
+                          Injects relevant saved facts across chats using SQLite FTS5 BM25.
+                        </div>
+                      </div>
+                      <label className="flex items-center gap-1.5 text-claude-textSecondary">
                         <input
                           type="checkbox"
-                          checked={p.enabled}
-                          onChange={(e) => updateProvider(p.id, { enabled: e.target.checked })}
+                          checked={draft.memoryEnabled}
+                          onChange={(e) =>
+                            setDraft({ ...draft, memoryEnabled: e.target.checked })
+                          }
                           className="accent-claude-accent"
                         />
                         Enabled
                       </label>
                     </div>
-                    <input
-                      type="password"
-                      value={p.apiKey}
-                      onChange={(e) => updateProvider(p.id, { apiKey: e.target.value })}
-                      placeholder={
-                        p.id === 'opencode-go'
-                          ? 'Optional (leave empty to use `opencode auth` CLI)'
-                          : 'API Key (sk-...)'
-                      }
-                      className="w-full rounded-lg border border-claude-border bg-claude-input px-3 py-1.5 font-mono text-xs text-claude-text"
-                    />
-                    <input
-                      type="text"
-                      value={p.baseUrl}
-                      onChange={(e) => updateProvider(p.id, { baseUrl: e.target.value })}
-                      placeholder="Base URL"
-                      className="w-full rounded-lg border border-claude-border bg-claude-input px-3 py-1.5 font-mono text-[11px] text-claude-textSecondary"
-                    />
+
+                    <div className="flex gap-2">
+                      <input
+                        value={newMemText}
+                        onChange={(e) => setNewMemText(e.target.value)}
+                        onKeyDown={(e) => e.key === 'Enter' && handleAddMemory()}
+                        placeholder="Add a durable preference or fact (e.g. Prefers TypeScript)..."
+                        className="flex-1 rounded-xl border border-claude-border bg-claude-input px-3 py-2 text-xs text-claude-text"
+                      />
+                      <button
+                        type="button"
+                        onClick={handleAddMemory}
+                        className="rounded-xl bg-claude-accent px-3 py-2 text-xs font-medium text-white hover:bg-claude-accentHover"
+                      >
+                        <Plus className="inline h-3.5 w-3.5" /> Add
+                      </button>
+                    </div>
+                    {memError && <div className="text-[11px] text-red-400">{memError}</div>}
+
+                    <div className="max-h-56 space-y-1.5 overflow-y-auto">
+                      {memories.length === 0 ? (
+                        <div className="py-3 text-center text-claude-textMuted">
+                          No memories stored yet.
+                        </div>
+                      ) : (
+                        memories.map((m) => (
+                          <div
+                            key={m.id}
+                            className="flex items-start justify-between gap-2 rounded-lg border border-claude-border bg-claude-bg/40 p-2.5"
+                          >
+                            <div className="min-w-0 flex-1">
+                              {editingMemId === m.id ? (
+                                <div className="flex gap-1.5">
+                                  <input
+                                    autoFocus
+                                    value={editingMemText}
+                                    onChange={(e) => setEditingMemText(e.target.value)}
+                                    className="flex-1 rounded border border-claude-accent bg-claude-input px-2 py-1 text-xs text-claude-text"
+                                  />
+                                  <button
+                                    type="button"
+                                    onClick={async () => {
+                                      await window.openGravity.memoryUpdate(m.id, editingMemText);
+                                      setEditingMemId(null);
+                                      onRefreshMemories();
+                                    }}
+                                    className="rounded bg-claude-accent px-2 py-1 text-[11px] text-white"
+                                  >
+                                    Save
+                                  </button>
+                                </div>
+                              ) : (
+                                <div
+                                  onClick={() => {
+                                    setEditingMemId(m.id);
+                                    setEditingMemText(m.text);
+                                  }}
+                                  className={`cursor-pointer text-xs ${
+                                    m.disabled
+                                      ? 'line-through text-claude-textMuted'
+                                      : 'text-claude-text'
+                                  }`}
+                                >
+                                  {m.text}
+                                </div>
+                              )}
+                              <div className="mt-1 flex items-center gap-2 text-[10px] text-claude-textMuted">
+                                <span className="uppercase">{m.scope}</span>
+                                <span>•</span>
+                                <span>{m.source}</span>
+                              </div>
+                            </div>
+                            <div className="flex shrink-0 items-center gap-1.5">
+                              <input
+                                type="checkbox"
+                                aria-label={`Toggle memory ${m.text}`}
+                                checked={!m.disabled}
+                                onChange={async (e) => {
+                                  await window.openGravity.memoryToggle(m.id, !e.target.checked);
+                                  onRefreshMemories();
+                                }}
+                                className="accent-claude-accent"
+                              />
+                              <button
+                                type="button"
+                                aria-label="Delete memory"
+                                onClick={async () => {
+                                  await window.openGravity.memoryDelete(m.id);
+                                  onRefreshMemories();
+                                }}
+                                className="rounded p-1 text-claude-textMuted hover:text-red-400"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        ))
+                      )}
+                    </div>
                   </div>
-                ))}
-              </div>
-            )}
+                </>
+              )}
 
-            {tab === 'harness' && (
-              <div className="space-y-4">
-                <div>
-                  <label className="mb-1 block font-medium text-claude-textSecondary">
-                    Default Agent Mode
-                  </label>
-                  <select
-                    value={draft.defaultAgentMode}
-                    onChange={(e) =>
-                      setDraft({ ...draft, defaultAgentMode: e.target.value as any })
-                    }
-                    className="w-full rounded-xl border border-claude-border bg-claude-input px-3 py-2 text-xs text-claude-text"
-                  >
-                    <option value="chat">Chat + Artifacts</option>
-                    <option value="harness-ask">Agent Harness (Ask Permission)</option>
-                    <option value="harness-auto">Agent Harness (Auto-Approve)</option>
-                  </select>
-                </div>
+              {tab === 'styles' && (
+                <>
+                  <div className="space-y-3 rounded-xl border border-claude-border bg-claude-surface p-4">
+                    <div className="text-sm font-medium text-claude-text">Response Styles</div>
+                    <div>
+                      <label className="mb-1 block text-claude-textSecondary">Default Style</label>
+                      <select
+                        value={draft.defaultStyleId}
+                        onChange={(e) => setDraft({ ...draft, defaultStyleId: e.target.value })}
+                        className="w-full rounded-xl border border-claude-border bg-claude-input px-3 py-2 text-xs text-claude-text"
+                      >
+                        {styles.map((s) => (
+                          <option key={s.id} value={s.id}>
+                            {s.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
 
-                <label className="flex items-center gap-2.5 rounded-xl border border-claude-border bg-claude-surface p-3">
-                  <input
-                    type="checkbox"
-                    checked={draft.autoApproveSafeTools}
-                    onChange={(e) =>
-                      setDraft({ ...draft, autoApproveSafeTools: e.target.checked })
-                    }
-                    className="accent-claude-accent"
-                  />
-                  <div>
-                    <div className="font-medium text-claude-text">
-                      Auto-approve read-only workspace tools
+                    <div className="space-y-2 pt-2">
+                      {styles.map((st) => (
+                        <div
+                          key={st.id}
+                          className="flex items-start justify-between gap-3 rounded-lg border border-claude-border bg-claude-bg/40 p-3"
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2 font-medium text-claude-text">
+                              <span>{st.name}</span>
+                              {st.builtin && (
+                                <span className="rounded bg-claude-surface px-1.5 py-0.5 text-[10px] text-claude-textMuted">
+                                  Preset
+                                </span>
+                              )}
+                            </div>
+                            <p className="mt-1 text-[11px] leading-relaxed text-claude-textMuted">
+                              {st.instructions}
+                            </p>
+                          </div>
+                          {!st.builtin && (
+                            <button
+                              type="button"
+                              aria-label={`Delete style ${st.name}`}
+                              onClick={async () => {
+                                await window.openGravity.stylesDelete(st.id);
+                                onRefreshStyles();
+                              }}
+                              className="rounded p-1 text-claude-textMuted hover:text-red-400"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="space-y-3 rounded-xl border border-claude-border bg-claude-surface p-4">
+                    <div className="text-sm font-medium text-claude-text">Create Custom Style</div>
+                    <input
+                      value={newStyleName}
+                      onChange={(e) => setNewStyleName(e.target.value)}
+                      placeholder="Style name (e.g., Executive Brief)"
+                      className="w-full rounded-xl border border-claude-border bg-claude-input px-3 py-2 text-xs text-claude-text"
+                    />
+                    <div className="space-y-2 rounded-lg border border-claude-border bg-claude-bg/40 p-3">
+                      <div className="text-[11px] font-medium text-claude-textSecondary">
+                        Optional: Generate instructions from a sample writing snippet
+                      </div>
+                      <textarea
+                        rows={2}
+                        value={sampleText}
+                        onChange={(e) => setSampleText(e.target.value)}
+                        placeholder="Paste a paragraph whose tone & formatting you want to mimic..."
+                        className="w-full rounded-lg border border-claude-border bg-claude-input p-2 text-xs text-claude-text"
+                      />
+                      <button
+                        type="button"
+                        disabled={styleBusy || !sampleText.trim()}
+                        onClick={handleSaveStyleFromSample}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-claude-border px-3 py-1 text-[11px] font-medium text-claude-text hover:bg-claude-surfaceHover disabled:opacity-40"
+                      >
+                        <Wand2 className="h-3 w-3 text-claude-accent" />
+                        {styleBusy ? 'Analyzing...' : 'Create from sample text'}
+                      </button>
+                    </div>
+                    <textarea
+                      rows={3}
+                      value={newStyleInstructions}
+                      onChange={(e) => setNewStyleInstructions(e.target.value)}
+                      placeholder="Directives for the assistant..."
+                      className="w-full rounded-xl border border-claude-border bg-claude-input p-3 text-xs text-claude-text"
+                    />
+                    <div className="flex justify-end">
+                      <button
+                        type="button"
+                        onClick={handleSaveCustomStyle}
+                        className="rounded-xl bg-claude-accent px-4 py-1.5 text-xs font-medium text-white hover:bg-claude-accentHover"
+                      >
+                        Save Custom Style
+                      </button>
+                    </div>
+                  </div>
+                </>
+              )}
+
+              {tab === 'skills' && (
+                <>
+                  <div className="space-y-3 rounded-xl border border-claude-border bg-claude-surface p-4">
+                    <div className="text-sm font-medium text-claude-text">
+                      Installed Skills (~/.opengravity/skills)
                     </div>
                     <div className="text-[11px] text-claude-textMuted">
-                      Automatically allows `read_file`, `list_directory`, and `search_files` without interrupting you.
+                      Only skill names and short descriptions are indexed in the system prompt; full instructions load on demand via <code>load_skill</code>.
+                    </div>
+                    <div className="space-y-2">
+                      {skills.map((sk) => (
+                        <div
+                          key={sk.name}
+                          className="flex items-start justify-between gap-3 rounded-lg border border-claude-border bg-claude-bg/40 p-3"
+                        >
+                          <div className="min-w-0">
+                            <div className="font-mono font-semibold text-claude-text">{sk.name}</div>
+                            <div className="mt-0.5 text-[11px] text-claude-textMuted">
+                              {sk.description}
+                            </div>
+                          </div>
+                          <div className="flex shrink-0 items-center gap-2">
+                            <input
+                              type="checkbox"
+                              aria-label={`Enable skill ${sk.name}`}
+                              checked={sk.enabled}
+                              onChange={async (e) => {
+                                await window.openGravity.skillsToggle(sk.name, e.target.checked);
+                                onRefreshSkills();
+                              }}
+                              className="accent-claude-accent"
+                            />
+                            <button
+                              type="button"
+                              aria-label={`Delete skill ${sk.name}`}
+                              onClick={async () => {
+                                await window.openGravity.skillsDelete(sk.name);
+                                onRefreshSkills();
+                              }}
+                              className="rounded p-1 text-claude-textMuted hover:text-red-400"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      ))}
                     </div>
                   </div>
-                </label>
 
-                <div>
-                  <label className="mb-1 block font-medium text-claude-textSecondary">
-                    Global Quick Launcher Shortcut
-                  </label>
-                  <input
-                    value={draft.spotlightShortcut}
-                    onChange={(e) => setDraft({ ...draft, spotlightShortcut: e.target.value })}
-                    className="w-full rounded-xl border border-claude-border bg-claude-input px-3 py-2 font-mono text-xs text-claude-text"
-                  />
-                </div>
-              </div>
-            )}
-
-            {tab === 'appearance' && (
-              <div className="space-y-4">
-                <div>
-                  <label className="mb-1 block font-medium text-claude-textSecondary">
-                    Display Name
-                  </label>
-                  <input
-                    value={draft.userName}
-                    onChange={(e) => setDraft({ ...draft, userName: e.target.value })}
-                    className="w-full rounded-xl border border-claude-border bg-claude-input px-3 py-2 text-xs text-claude-text"
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block font-medium text-claude-textSecondary">Theme</label>
-                  <div className="grid grid-cols-2 gap-3">
-                    {(['dark', 'light'] as const).map((t) => (
+                  <div className="space-y-3 rounded-xl border border-claude-border bg-claude-surface p-4">
+                    <div className="text-sm font-medium text-claude-text">Create Skill</div>
+                    <div className="flex gap-2">
+                      <input
+                        value={newSkillPrompt}
+                        onChange={(e) => setNewSkillPrompt(e.target.value)}
+                        placeholder="Describe a workflow to turn into a SKILL.md..."
+                        className="flex-1 rounded-xl border border-claude-border bg-claude-input px-3 py-2 text-xs text-claude-text"
+                      />
                       <button
-                        key={t}
                         type="button"
-                        onClick={() => setDraft({ ...draft, theme: t })}
-                        className={`rounded-xl border p-3 text-left capitalize transition ${
-                          draft.theme === t
-                            ? 'border-claude-accent bg-claude-accentSoft font-medium text-claude-accent'
-                            : 'border-claude-border bg-claude-surface text-claude-textSecondary'
+                        disabled={skillBusy || !newSkillPrompt.trim()}
+                        onClick={handleGenerateSkill}
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-claude-border px-3 py-2 text-xs font-medium text-claude-text hover:bg-claude-surfaceHover disabled:opacity-40"
+                      >
+                        <Wand2 className="h-3.5 w-3.5 text-claude-accent" />
+                        {skillBusy ? 'Drafting...' : 'Draft with AI'}
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                      <input
+                        value={skillName}
+                        onChange={(e) => setSkillName(e.target.value)}
+                        placeholder="kebab-case-name"
+                        className="rounded-xl border border-claude-border bg-claude-input px-3 py-2 font-mono text-xs text-claude-text"
+                      />
+                      <input
+                        value={skillDesc}
+                        onChange={(e) => setSkillDesc(e.target.value)}
+                        placeholder="One-sentence trigger description"
+                        className="rounded-xl border border-claude-border bg-claude-input px-3 py-2 text-xs text-claude-text"
+                      />
+                    </div>
+                    <textarea
+                      rows={5}
+                      value={skillBody}
+                      onChange={(e) => setSkillBody(e.target.value)}
+                      placeholder="SKILL.md markdown instructions..."
+                      className="w-full rounded-xl border border-claude-border bg-claude-input p-3 font-mono text-xs text-claude-text"
+                    />
+                    <div className="flex justify-end">
+                      <button
+                        type="button"
+                        onClick={handleSaveSkill}
+                        className="rounded-xl bg-claude-accent px-4 py-1.5 text-xs font-medium text-white hover:bg-claude-accentHover"
+                      >
+                        Save Skill
+                      </button>
+                    </div>
+                  </div>
+                </>
+              )}
+
+              {tab === 'providers' && (
+                <div className="space-y-3">
+                  {Object.values(draft.providers).map((p) => (
+                    <div
+                      key={p.id}
+                      className="space-y-2 rounded-xl border border-claude-border bg-claude-surface p-4"
+                    >
+                      <div className="flex items-center justify-between">
+                        <span className="font-medium text-claude-text">{p.name}</span>
+                        <label className="flex items-center gap-1.5 text-[11px] text-claude-textSecondary">
+                          <input
+                            type="checkbox"
+                            checked={p.enabled}
+                            onChange={(e) => updateProvider(p.id, { enabled: e.target.checked })}
+                            className="accent-claude-accent"
+                          />
+                          Enabled
+                        </label>
+                      </div>
+                      <input
+                        type="password"
+                        value={p.apiKey}
+                        onChange={(e) => updateProvider(p.id, { apiKey: e.target.value })}
+                        placeholder={
+                          p.id === 'opencode-go'
+                            ? 'Optional (leave empty to use opencode CLI)'
+                            : 'API Key (sk-...)'
+                        }
+                        className="w-full rounded-lg border border-claude-border bg-claude-input px-3 py-1.5 font-mono text-xs text-claude-text"
+                      />
+                      <input
+                        type="text"
+                        value={p.baseUrl}
+                        onChange={(e) => updateProvider(p.id, { baseUrl: e.target.value })}
+                        placeholder="Base URL"
+                        className="w-full rounded-lg border border-claude-border bg-claude-input px-3 py-1.5 font-mono text-[11px] text-claude-textSecondary"
+                      />
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {tab === 'connectors' && (
+                <div className="space-y-4 rounded-xl border border-claude-border bg-claude-surface p-5">
+                  <div className="text-sm font-medium text-claude-text">
+                    MCP Connectors &amp; 1MCP Unified Hub
+                  </div>
+                  <p className="text-xs leading-relaxed text-claude-textMuted">
+                    Manage active STDIO gateways (`local-mcp`, `1mcp`) synced with <code>opencode.json</code>, or toggle bundled MCP sub-servers inside your 1MCP Hub.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onOpenMcpModal();
+                    }}
+                    className="inline-flex items-center gap-2 rounded-xl bg-claude-accent px-4 py-2 text-xs font-medium text-white hover:bg-claude-accentHover"
+                  >
+                    <Plug className="h-3.5 w-3.5" />
+                    Open MCP Host &amp; 1MCP Hub Manager
+                  </button>
+                </div>
+              )}
+
+              {tab === 'developer' && (
+                <>
+                  <div className="space-y-3 rounded-xl border border-claude-border bg-claude-surface p-4">
+                    <div className="flex items-center justify-between">
+                      <div className="font-medium text-claude-text">OpenCode CLI Bridge</div>
+                      <span
+                        className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] ${
+                          opencodeHealth.available
+                            ? 'bg-emerald-500/15 text-emerald-400'
+                            : 'bg-amber-500/15 text-amber-400'
                         }`}
                       >
-                        Claude {t}
-                      </button>
-                    ))}
+                        <CheckCircle2 className="h-3 w-3" />
+                        {opencodeHealth.available ? opencodeHealth.version : 'Not detected'}
+                      </span>
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-claude-textSecondary">OpenCode Binary Path</label>
+                      <input
+                        value={draft.opencodeBinaryPath}
+                        onChange={(e) => setDraft({ ...draft, opencodeBinaryPath: e.target.value })}
+                        className="w-full rounded-xl border border-claude-border bg-claude-input px-3 py-2 font-mono text-xs text-claude-text"
+                      />
+                    </div>
+                    <label className="flex items-center gap-2.5">
+                      <input
+                        type="checkbox"
+                        checked={draft.useOpencodeCliPrimary}
+                        onChange={(e) =>
+                          setDraft({ ...draft, useOpencodeCliPrimary: e.target.checked })
+                        }
+                        className="accent-claude-accent"
+                      />
+                      <span className="text-claude-textSecondary">
+                        Prefer OpenCode CLI (`opencode run --format json`) when no API key overrides
+                      </span>
+                    </label>
                   </div>
-                </div>
-              </div>
-            )}
+
+                  {migrationInfo && (
+                    <div className="space-y-2 rounded-xl border border-claude-border bg-claude-surface p-4">
+                      <div className="flex items-center gap-2 font-medium text-claude-text">
+                        <Shield className="h-4 w-4 text-claude-accent" />
+                        SQLite Storage &amp; Migration
+                      </div>
+                      <div className="break-all font-mono text-[11px] text-claude-textMuted">
+                        DB: {migrationInfo.dbPath}
+                      </div>
+                      {migrationInfo.hasBackup && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await window.openGravity.stateRollbackMigration();
+                            window.location.reload();
+                          }}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-claude-border px-3 py-1.5 text-xs text-claude-textSecondary hover:bg-claude-surfaceHover"
+                        >
+                          <RotateCcw className="h-3.5 w-3.5" />
+                          Restore from state.json.bak
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
           </div>
         </div>
 
         {/* Footer */}
-        <div className="flex justify-end gap-2 border-t border-claude-border px-5 py-3">
+        <div className="flex justify-end gap-2 border-t border-claude-border px-6 py-3">
           <button
             type="button"
             onClick={onClose}

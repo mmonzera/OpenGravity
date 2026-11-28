@@ -135,7 +135,7 @@ export const ToolCallCard: React.FC<ToolCallCardProps> = ({ toolCall, onDecision
             <div className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-claude-textMuted">
               Input Arguments
             </div>
-            <pre className="max-h-40 overflow-auto rounded-lg bg-[#111110] p-2 font-mono text-[11px] text-claude-textSecondary">
+            <pre className="max-h-40 overflow-auto rounded-lg bg-claude-code p-2 font-mono text-[11px] text-claude-textSecondary">
               {JSON.stringify(toolCall.args, null, 2)}
             </pre>
           </div>
@@ -145,7 +145,7 @@ export const ToolCallCard: React.FC<ToolCallCardProps> = ({ toolCall, onDecision
               <div className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-claude-textMuted">
                 File Change: {toolCall.diff.path}
               </div>
-              <pre className="max-h-44 overflow-auto rounded-lg bg-[#111110] p-2 font-mono text-[11px] text-emerald-300/90">
+              <pre className="max-h-44 overflow-auto rounded-lg bg-claude-code p-2 font-mono text-[11px] text-emerald-300/90">
                 {toolCall.diff.after?.slice(0, 2500)}
               </pre>
             </div>
@@ -156,7 +156,7 @@ export const ToolCallCard: React.FC<ToolCallCardProps> = ({ toolCall, onDecision
               <div className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-claude-textMuted">
                 Output
               </div>
-              <pre className="max-h-56 overflow-auto whitespace-pre-wrap rounded-lg bg-[#111110] p-2 font-mono text-[11px] text-claude-text">
+              <pre className="max-h-56 overflow-auto whitespace-pre-wrap rounded-lg bg-claude-code p-2 font-mono text-[11px] text-claude-text">
                 {toolCall.output}
               </pre>
             </div>

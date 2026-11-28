@@ -2,6 +2,10 @@ export type ThemeMode = 'dark' | 'light';
 
 export type AgentMode = 'chat' | 'harness-ask' | 'harness-auto';
 
+export type ThinkingLevel = 'off' | 'low' | 'med' | 'high';
+
+export type WebSearchProvider = 'duckduckgo' | 'searxng' | 'brave' | 'tavily';
+
 export type ProviderId =
   | 'opencode-go'
   | 'anthropic'
@@ -26,6 +30,14 @@ export interface ModelOption {
   supportsThinking?: boolean;
   supportsVision?: boolean;
   isFree?: boolean;
+}
+
+export interface WebCitation {
+  index: number;
+  title: string;
+  url: string;
+  domain: string;
+  snippet?: string;
 }
 
 export interface ToolCallItem {
@@ -68,12 +80,16 @@ export interface AttachmentItem {
 
 export interface ChatMessage {
   id: string;
+  parentId?: string | null;
   role: 'user' | 'assistant' | 'system';
   content: string;
   thinking?: string;
+  thinkingDurationMs?: number;
   toolCalls?: ToolCallItem[];
   artifacts?: ArtifactItem[];
   attachments?: AttachmentItem[];
+  citations?: WebCitation[];
+  feedback?: 'up' | 'down' | null;
   model?: string;
   createdAt: number;
   isStreaming?: boolean;
@@ -88,6 +104,12 @@ export interface Conversation {
   agentMode: AgentMode;
   starred?: boolean;
   opencodeSessionId?: string;
+  activeLeafId?: string | null;
+  styleId?: string;
+  thinking?: ThinkingLevel;
+  incognito?: boolean;
+  webEnabled?: boolean;
+  autoTitled?: boolean;
   messages: ChatMessage[];
   artifacts: ArtifactItem[];
   createdAt: number;
@@ -115,6 +137,40 @@ export interface Project {
   updatedAt: number;
 }
 
+export interface MemoryItem {
+  id: string;
+  scope: 'global' | 'project';
+  projectId?: string;
+  text: string;
+  source: 'auto' | 'manual';
+  convId?: string;
+  createdAt: number;
+  disabled: boolean;
+}
+
+export interface MemoryCandidateBatch {
+  add: Array<{ text: string; scope: 'global' | 'project' }>;
+  update: Array<{ id: string; text: string }>;
+  delete: string[];
+}
+
+export interface SkillItem {
+  name: string;
+  description: string;
+  path: string;
+  enabled: boolean;
+  content?: string;
+  files?: string[];
+}
+
+export interface StyleItem {
+  id: string;
+  name: string;
+  instructions: string;
+  builtin: boolean;
+  createdAt?: number;
+}
+
 export interface McpToolDefinition {
   name: string;
   description?: string;
@@ -136,6 +192,34 @@ export interface McpServerConfig {
   tools: McpToolDefinition[];
 }
 
+export interface OneMcpHubServer {
+  name: string;
+  type: 'stdio' | 'http' | 'sse';
+  command?: string;
+  args?: string[];
+  url?: string;
+  env?: Record<string, string>;
+  tags?: string[];
+  disabled: boolean;
+}
+
+export interface OneMcpPreset {
+  id: string;
+  name: string;
+  description: string;
+  command: string;
+  args: string[];
+  tags: string[];
+  envKeys?: Array<{ key: string; label: string; placeholder?: string }>;
+}
+
+export interface OneMcpHubState {
+  hubConfigPath: string;
+  exists: boolean;
+  servers: OneMcpHubServer[];
+  presets: OneMcpPreset[];
+}
+
 export interface AppSettings {
   theme: ThemeMode;
   userName: string;
@@ -144,8 +228,18 @@ export interface AppSettings {
   useOpencodeCliPrimary: boolean;
   defaultModel: string;
   defaultAgentMode: AgentMode;
+  defaultStyleId: string;
+  defaultThinking: ThinkingLevel;
   spotlightShortcut: string;
   autoApproveSafeTools: boolean;
+  memoryEnabled: boolean;
+  autoExtractMemory: boolean;
+  disabledSkills: string[];
+  webSearchProvider: WebSearchProvider;
+  searxngUrl: string;
+  braveApiKey: string;
+  tavilyApiKey: string;
+  approvedWebDomains: string[];
   providers: Record<ProviderId, ProviderConfig>;
 }
 
@@ -159,10 +253,12 @@ export interface StreamEvent {
     | 'tool-call-update'
     | 'permission-request'
     | 'opencode-session'
+    | 'citations'
     | 'done'
     | 'error';
   delta?: string;
   toolCall?: ToolCallItem;
+  citations?: WebCitation[];
   sessionId?: string;
   error?: string;
 }

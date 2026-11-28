@@ -74,7 +74,7 @@ export const SpotlightWindow: React.FC = () => {
   };
 
   return (
-    <div className="flex h-screen w-screen flex-col overflow-hidden rounded-2xl border border-claude-borderStrong bg-[#1c1b1a]/95 text-claude-text shadow-2xl backdrop-blur-xl">
+    <div className="flex h-screen w-screen flex-col overflow-hidden rounded-2xl border border-claude-borderStrong bg-claude-sidebar/95 text-claude-text shadow-2xl backdrop-blur-xl">
       {/* Top Drag Bar */}
       <div className="drag-region flex items-center justify-between border-b border-claude-border px-4 py-2.5">
         <div className="no-drag flex items-center gap-2">

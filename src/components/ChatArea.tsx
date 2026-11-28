@@ -1,21 +1,24 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Send,
-  Square,
-  Paperclip,
-  Camera,
-  ChevronDown,
+  ArrowDown,
+  ArrowUp,
+  ArrowUpRight,
   Brain,
-  Layers,
-  Sparkles,
-  ShieldCheck,
-  Terminal,
-  Plug,
-  X,
+  ChevronDown,
+  Coffee,
+  Code2,
+  Compass,
+  EyeOff,
   FileText,
   FolderKanban,
-  ArrowUpRight,
+  Globe,
+  GraduationCap,
+  Layers,
+  PenLine,
   Search,
+  Sparkles,
+  Square,
+  X,
 } from 'lucide-react';
 import { marked } from 'marked';
 import {
@@ -23,55 +26,113 @@ import {
   ArtifactItem,
   AttachmentItem,
   ChatMessage,
+  McpServerConfig,
   ModelOption,
   Project,
+  SkillItem,
+  StyleItem,
+  ThinkingLevel,
 } from '../types';
 import { ToolCallCard } from './ToolCallCard';
 import { extractArtifactsFromText } from '../utils/artifactParser';
+import { getSiblingInfo } from '../utils/conversationTree';
+import { MessageActions } from './MessageActions';
+import { ThinkingIndicator } from './ThinkingIndicator';
+import { SourcesPanel } from './SourcesPanel';
+import { PlusMenu, StylePicker, ThinkingControl, ToolsPopover } from './ComposerMenu';
 
 interface ChatAreaProps {
-  messages: ChatMessage[];
+  threadMessages: ChatMessage[];
+  allMessages: ChatMessage[];
   models: ModelOption[];
   selectedModel: string;
   onSelectModel: (modelId: string) => void;
   agentMode: AgentMode;
   onSelectAgentMode: (mode: AgentMode) => void;
+  styles: StyleItem[];
+  activeStyleId: string;
+  onSelectStyle: (styleId: string) => void;
+  onManageStyles: () => void;
+  thinking: ThinkingLevel;
+  onChangeThinking: (level: ThinkingLevel) => void;
+  webEnabled: boolean;
+  onToggleWeb: () => void;
+  incognito: boolean;
+  onToggleIncognito: () => void;
+  skills: SkillItem[];
+  mcpServers: McpServerConfig[];
+  onToggleMcpServer: (name: string, disabled: boolean) => void;
   activeProject?: Project;
   isStreaming: boolean;
   userName: string;
-  connectedMcpCount: number;
   onSendMessage: (text: string, attachments: AttachmentItem[]) => void;
+  onEditMessage: (messageId: string, newText: string) => void;
+  onRetryMessage: (assistantMessageId: string) => void;
+  onSelectBranchLeaf: (leafId: string) => void;
+  onFeedback: (messageId: string, feedback: 'up' | 'down' | null) => void;
   onStopStreaming: () => void;
   onOpenArtifact: (artifactId: string) => void;
   onSyncArtifacts: (artifacts: ArtifactItem[]) => void;
   onToolDecision: (toolCallId: string, decision: 'approve' | 'always-allow' | 'deny') => void;
   onOpenMcpModal: () => void;
+  onOpenProjectsModal: () => void;
 }
 
-const STARTER_CARDS = [
+const CATEGORY_CHIPS: Array<{
+  id: string;
+  label: string;
+  icon: React.FC<{ className?: string }>;
+  suggestions: string[];
+}> = [
   {
-    title: 'Build an Interactive Artifact',
-    desc: 'Create a React + Tailwind dashboard or interactive visual tool in the split panel.',
-    prompt:
-      'Buatkan saya interactive React dashboard untuk monitoring API latency dan error rate dengan chart SVG yang clean dan modern dalam <antArtifact>.',
+    id: 'write',
+    label: 'Write',
+    icon: PenLine,
+    suggestions: [
+      'Draft a crisp executive summary from messy project notes',
+      'Rewrite a technical RFC so non-engineers can follow the trade-offs',
+      'Write a clear release announcement for OpenGravity v1.1',
+    ],
   },
   {
-    title: 'Run Workspace Agent Harness',
-    desc: 'Inspect files, run PowerShell commands, and edit code in your active project.',
-    prompt:
-      'Scan struktur workspace project ini, cek file-file utamanya, dan jelaskan arsitekturnya secara ringkas.',
+    id: 'learn',
+    label: 'Learn',
+    icon: GraduationCap,
+    suggestions: [
+      'Explain SQLite FTS5 BM25 ranking with a concrete example',
+      'Compare Model Context Protocol stdio vs Streamable HTTP transports',
+      'Break down how React reconciliation handles keyed lists',
+    ],
   },
   {
-    title: 'Architecture Diagram',
-    desc: 'Generate a Mermaid sequence or system flowchart rendered live in Artifacts.',
-    prompt:
-      'Buatkan diagram arsitektur Mermaid untuk alur komunikasi Electron + OpenCode Go + MCP Host.',
+    id: 'code',
+    label: 'Code',
+    icon: Code2,
+    suggestions: [
+      'Scan this workspace and summarize its architecture cleanly',
+      'Build an interactive React + Tailwind analytics dashboard in an Artifact',
+      'Generate a Mermaid sequence diagram for the Electron + OpenCode bridge',
+    ],
   },
   {
-    title: 'Debug & Refactor Code',
-    desc: 'Analyze code quality, spot edge cases, and propose clean diffs.',
-    prompt:
-      'Review kode backend Electron bridge dan cari potensi memory leak atau race condition.',
+    id: 'life',
+    label: 'Life stuff',
+    icon: Coffee,
+    suggestions: [
+      'Plan a realistic weekly deep-work + fitness schedule',
+      'Turn these loose errands into a prioritized checklist',
+      'Suggest 5 quick high-protein dinner ideas under 20 minutes',
+    ],
+  },
+  {
+    id: 'choice',
+    label: "OpenGravity's choice",
+    icon: Compass,
+    suggestions: [
+      'Design a minimalist Pomodoro + ambient focus timer artifact',
+      'Audit my active MCP hubs and suggest a high-leverage workflow',
+      'Create a reusable SKILL.md for my daily debugging routine',
+    ],
   },
 ];
 
@@ -85,13 +146,27 @@ interface ComposerBoxProps {
   onSelectModel: (id: string) => void;
   agentMode: AgentMode;
   onSelectAgentMode: (m: AgentMode) => void;
+  styles: StyleItem[];
+  activeStyleId: string;
+  onSelectStyle: (id: string) => void;
+  onManageStyles: () => void;
+  thinking: ThinkingLevel;
+  onChangeThinking: (level: ThinkingLevel) => void;
+  webEnabled: boolean;
+  onToggleWeb: () => void;
+  incognito: boolean;
+  onToggleIncognito: () => void;
+  skills: SkillItem[];
+  mcpServers: McpServerConfig[];
+  onToggleMcpServer: (name: string, disabled: boolean) => void;
   isStreaming: boolean;
-  connectedMcpCount: number;
   onSend: () => void;
   onStop: () => void;
   onAttachFiles: () => void;
   onCaptureScreen: () => void;
   onOpenMcpModal: () => void;
+  onOpenProjectsModal: () => void;
+  onArrowUpEmpty?: () => void;
   placeholder: string;
   compact?: boolean;
 }
@@ -106,25 +181,43 @@ const ComposerBox: React.FC<ComposerBoxProps> = ({
   onSelectModel,
   agentMode,
   onSelectAgentMode,
+  styles,
+  activeStyleId,
+  onSelectStyle,
+  onManageStyles,
+  thinking,
+  onChangeThinking,
+  webEnabled,
+  onToggleWeb,
+  incognito,
+  onToggleIncognito,
+  skills,
+  mcpServers,
+  onToggleMcpServer,
   isStreaming,
-  connectedMcpCount,
   onSend,
   onStop,
   onAttachFiles,
   onCaptureScreen,
   onOpenMcpModal,
+  onOpenProjectsModal,
+  onArrowUpEmpty,
   placeholder,
   compact,
 }) => {
   const [showModelMenu, setShowModelMenu] = useState(false);
   const [modelQuery, setModelQuery] = useState('');
+  const [isDragging, setIsDragging] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
   const currentModelObj = models.find((m) => m.id === selectedModel) || {
     id: selectedModel,
     label: selectedModel.replace('opencode-go/', ''),
     provider: 'opencode-go',
+    supportsThinking: true,
   };
+
+  const supportsThinking = currentModelObj.supportsThinking !== false;
 
   const filteredModels = useMemo(() => {
     const q = modelQuery.trim().toLowerCase();
@@ -137,8 +230,121 @@ const ComposerBox: React.FC<ComposerBoxProps> = ({
     );
   }, [models, modelQuery]);
 
+  const readDroppedFiles = async (fileList: FileList) => {
+    const added: AttachmentItem[] = [];
+    for (const file of Array.from(fileList)) {
+      const isImg = file.type.startsWith('image/');
+      if (isImg) {
+        const dataUrl = await new Promise<string>((resolve) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result || ''));
+          reader.readAsDataURL(file);
+        });
+        added.push({
+          id: `drop-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          name: file.name,
+          mimeType: file.type,
+          size: file.size,
+          dataUrl,
+        });
+      } else {
+        const textContent = (await file.text()).slice(0, 100000);
+        added.push({
+          id: `drop-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          name: file.name,
+          mimeType: file.type || 'text/plain',
+          size: file.size,
+          textContent,
+        });
+      }
+    }
+    if (added.length) setAttachments((prev) => [...prev, ...added]);
+  };
+
+  const handlePaste = async (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const items = Array.from(e.clipboardData?.items || []);
+    const imgItem = items.find((i) => i.type.startsWith('image/'));
+    if (!imgItem) return;
+    const file = imgItem.getAsFile();
+    if (!file) return;
+    e.preventDefault();
+    const dataUrl = await new Promise<string>((resolve) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ''));
+      reader.readAsDataURL(file);
+    });
+    setAttachments((prev) => [
+      ...prev,
+      {
+        id: `paste-${Date.now()}`,
+        name: `pasted-image-${Date.now()}.png`,
+        mimeType: file.type || 'image/png',
+        size: file.size,
+        dataUrl,
+      },
+    ]);
+  };
+
   return (
-    <div className="relative w-full rounded-2xl border border-claude-borderStrong bg-claude-input shadow-xl transition focus-within:border-claude-accent/60">
+    <div
+      onDragOver={(e) => {
+        e.preventDefault();
+        setIsDragging(true);
+      }}
+      onDragLeave={() => setIsDragging(false)}
+      onDrop={(e) => {
+        e.preventDefault();
+        setIsDragging(false);
+        if (e.dataTransfer?.files?.length) {
+          readDroppedFiles(e.dataTransfer.files);
+        }
+      }}
+      className={`composer-shadow relative w-full rounded-composer border bg-claude-input transition duration-150 ${
+        isDragging
+          ? 'border-claude-accent ring-2 ring-claude-accent/30'
+          : 'border-claude-borderStrong focus-within:border-claude-accent/60'
+      }`}
+    >
+      {isDragging && (
+        <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center rounded-composer bg-claude-bg/85 text-xs font-medium text-claude-accent">
+          Drop files here to attach
+        </div>
+      )}
+
+      {/* Active Mode Badges (Web / Incognito) */}
+      {(webEnabled || incognito) && (
+        <div className="flex flex-wrap items-center gap-1.5 px-4 pt-2.5">
+          {webEnabled && (
+            <span className="inline-flex items-center gap-1 rounded-full bg-claude-accentSoft px-2 py-0.5 text-[11px] font-medium text-claude-accent">
+              <Globe className="h-3 w-3" />
+              Web search on
+              <button
+                type="button"
+                aria-label="Disable web search"
+                onClick={onToggleWeb}
+                className="ml-0.5 hover:opacity-75"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </span>
+          )}
+          {incognito && (
+            <span className="inline-flex items-center gap-1 rounded-full border border-claude-borderStrong bg-claude-surface px-2 py-0.5 text-[11px] text-claude-textSecondary">
+              <EyeOff className="h-3 w-3" />
+              Incognito (no memory)
+              <button
+                type="button"
+                aria-label="Disable incognito"
+                onClick={onToggleIncognito}
+                className="ml-0.5 hover:text-claude-text"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </span>
+          )}
+        </div>
+      )}
+
       {/* Attachments Preview */}
       {attachments.length > 0 && (
         <div className="flex flex-wrap gap-2 border-b border-claude-border px-3.5 py-2.5">
@@ -155,6 +361,7 @@ const ComposerBox: React.FC<ComposerBoxProps> = ({
               <span className="max-w-[140px] truncate text-claude-textSecondary">{att.name}</span>
               <button
                 type="button"
+                aria-label={`Remove ${att.name}`}
                 onClick={() => setAttachments((prev) => prev.filter((a) => a.id !== att.id))}
                 className="rounded-full p-0.5 text-claude-textMuted hover:text-claude-text"
               >
@@ -169,6 +376,7 @@ const ComposerBox: React.FC<ComposerBoxProps> = ({
         ref={textareaRef}
         rows={compact ? 3 : 2}
         value={input}
+        onPaste={handlePaste}
         onChange={(e) => {
           setInput(e.target.value);
           e.target.style.height = 'auto';
@@ -178,99 +386,64 @@ const ComposerBox: React.FC<ComposerBoxProps> = ({
           if (e.key === 'Enter' && !e.shiftKey) {
             e.preventDefault();
             onSend();
+          } else if (e.key === 'ArrowUp' && !input.trim() && onArrowUpEmpty) {
+            e.preventDefault();
+            onArrowUpEmpty();
           }
         }}
         placeholder={placeholder}
-        className="w-full resize-none bg-transparent px-4 pt-3.5 text-sm leading-relaxed text-claude-text placeholder:text-claude-textMuted focus:outline-none"
+        className="w-full resize-none bg-transparent px-4 pt-3.5 text-[15px] leading-relaxed text-claude-text placeholder:text-claude-textMuted focus:outline-none"
       />
 
       {/* Composer Controls Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 px-3 pb-2.5 pt-1.5">
-        <div className="flex flex-wrap items-center gap-1.5">
-          <button
-            type="button"
-            onClick={onAttachFiles}
-            title="Attach file or image"
-            className="rounded-lg p-1.5 text-claude-textMuted transition hover:bg-claude-surfaceHover hover:text-claude-text"
-          >
-            <Paperclip className="h-4 w-4" />
-          </button>
-          <button
-            type="button"
-            onClick={onCaptureScreen}
-            title="Capture screen snapshot"
-            className="rounded-lg p-1.5 text-claude-textMuted transition hover:bg-claude-surfaceHover hover:text-claude-text"
-          >
-            <Camera className="h-4 w-4" />
-          </button>
+      <div className="flex flex-wrap items-center justify-between gap-2 px-3 pb-2.5 pt-1">
+        <div className="flex flex-wrap items-center gap-1">
+          <PlusMenu
+            onAttachFiles={onAttachFiles}
+            onCaptureScreen={onCaptureScreen}
+            onOpenProjects={onOpenProjectsModal}
+            onInsertSkillPrompt={(skillName) =>
+              setInput(input ? `${input}\nUse skill ${skillName}: ` : `Use skill ${skillName} to `)
+            }
+            skills={skills}
+            webEnabled={webEnabled}
+            onToggleWeb={onToggleWeb}
+            incognito={incognito}
+            onToggleIncognito={onToggleIncognito}
+          />
 
-          {/* Agent Harness Mode Selector */}
-          <div className="flex items-center rounded-lg border border-claude-border bg-claude-bg/60 p-0.5 text-[11px]">
-            <button
-              type="button"
-              onClick={() => onSelectAgentMode('chat')}
-              className={`rounded-md px-2 py-1 transition ${
-                agentMode === 'chat'
-                  ? 'bg-claude-surface font-medium text-claude-text shadow-sm'
-                  : 'text-claude-textMuted hover:text-claude-text'
-              }`}
-            >
-              Chat
-            </button>
-            <button
-              type="button"
-              onClick={() => onSelectAgentMode('harness-ask')}
-              className={`flex items-center gap-1 rounded-md px-2 py-1 transition ${
-                agentMode === 'harness-ask'
-                  ? 'bg-claude-surface font-medium text-claude-accent shadow-sm'
-                  : 'text-claude-textMuted hover:text-claude-text'
-              }`}
-            >
-              <ShieldCheck className="h-3 w-3" />
-              Harness
-            </button>
-            <button
-              type="button"
-              onClick={() => onSelectAgentMode('harness-auto')}
-              className={`flex items-center gap-1 rounded-md px-2 py-1 transition ${
-                agentMode === 'harness-auto'
-                  ? 'bg-claude-accentSoft font-medium text-claude-accent'
-                  : 'text-claude-textMuted hover:text-claude-text'
-              }`}
-            >
-              <Terminal className="h-3 w-3" />
-              Auto
-            </button>
-          </div>
+          <ToolsPopover
+            agentMode={agentMode}
+            onSelectAgentMode={onSelectAgentMode}
+            mcpServers={mcpServers}
+            onToggleMcpServer={onToggleMcpServer}
+            onOpenMcpModal={onOpenMcpModal}
+          />
 
-          <button
-            type="button"
-            onClick={onOpenMcpModal}
-            className="inline-flex items-center gap-1 rounded-lg border border-claude-border px-2 py-1 text-[11px] text-claude-textSecondary transition hover:bg-claude-surfaceHover hover:text-claude-text"
-          >
-            <Plug className="h-3 w-3 text-claude-accent" />
-            MCP ({connectedMcpCount})
-          </button>
+          <StylePicker
+            styles={styles}
+            activeStyleId={activeStyleId}
+            onSelectStyle={onSelectStyle}
+            onManageStyles={onManageStyles}
+          />
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5">
           {/* Model Picker Dropdown */}
           <div className="relative">
             <button
               type="button"
               onClick={() => setShowModelMenu((v) => !v)}
-              className="flex items-center gap-1.5 rounded-lg border border-claude-border bg-claude-surface px-2.5 py-1 text-xs font-medium text-claude-textSecondary transition hover:bg-claude-surfaceHover hover:text-claude-text"
+              aria-label="Select model"
+              className="flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium text-claude-textSecondary transition hover:bg-claude-surfaceHover hover:text-claude-text"
             >
-              <span className="max-w-[160px] truncate">{currentModelObj.label}</span>
+              <span className="max-w-[155px] truncate">{currentModelObj.label}</span>
               <ChevronDown className="h-3.5 w-3.5 shrink-0 text-claude-textMuted" />
             </button>
 
             {showModelMenu && (
               <>
-                <div
-                  className="fixed inset-0 z-40"
-                  onClick={() => setShowModelMenu(false)}
-                />
+                <div className="fixed inset-0 z-40" onClick={() => setShowModelMenu(false)} />
                 <div
                   className={`absolute right-0 z-50 w-80 overflow-hidden rounded-xl border border-claude-borderStrong bg-claude-sidebar shadow-2xl ${
                     compact ? 'top-full mt-2' : 'bottom-full mb-2'
@@ -330,24 +503,30 @@ const ComposerBox: React.FC<ComposerBoxProps> = ({
             )}
           </div>
 
+          <ThinkingControl
+            visible={supportsThinking}
+            level={thinking}
+            onChange={onChangeThinking}
+          />
+
           {isStreaming ? (
             <button
               type="button"
               onClick={onStop}
-              className="flex h-8 w-8 items-center justify-center rounded-xl bg-red-500/20 text-red-400 transition hover:bg-red-500/30"
-              title="Stop generation"
+              aria-label="Stop generation"
+              className="flex h-8 w-8 items-center justify-center rounded-full bg-claude-accent text-white transition hover:bg-claude-accentHover"
             >
-              <Square className="h-3.5 w-3.5 fill-current" />
+              <Square className="h-3 w-3 fill-current" />
             </button>
           ) : (
             <button
               type="button"
               onClick={onSend}
               disabled={!input.trim() && attachments.length === 0}
-              className="flex h-8 w-8 items-center justify-center rounded-xl bg-claude-accent text-white shadow-sm transition hover:bg-claude-accentHover disabled:cursor-not-allowed disabled:opacity-40"
-              title="Send message"
+              aria-label="Send message"
+              className="flex h-8 w-8 items-center justify-center rounded-full bg-claude-accent text-white transition hover:bg-claude-accentHover disabled:cursor-not-allowed disabled:opacity-40"
             >
-              <Send className="h-3.5 w-3.5" />
+              <ArrowUp className="h-4 w-4" />
             </button>
           )}
         </div>
@@ -357,35 +536,70 @@ const ComposerBox: React.FC<ComposerBoxProps> = ({
 };
 
 export const ChatArea: React.FC<ChatAreaProps> = ({
-  messages,
+  threadMessages,
+  allMessages,
   models,
   selectedModel,
   onSelectModel,
   agentMode,
   onSelectAgentMode,
+  styles,
+  activeStyleId,
+  onSelectStyle,
+  onManageStyles,
+  thinking,
+  onChangeThinking,
+  webEnabled,
+  onToggleWeb,
+  incognito,
+  onToggleIncognito,
+  skills,
+  mcpServers,
+  onToggleMcpServer,
   activeProject,
   isStreaming,
   userName,
-  connectedMcpCount,
   onSendMessage,
+  onEditMessage,
+  onRetryMessage,
+  onSelectBranchLeaf,
+  onFeedback,
   onStopStreaming,
   onOpenArtifact,
   onSyncArtifacts,
   onToolDecision,
   onOpenMcpModal,
+  onOpenProjectsModal,
 }) => {
   const [input, setInput] = useState('');
   const [attachments, setAttachments] = useState<AttachmentItem[]>([]);
+  const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
+  const [editingMsgId, setEditingMsgId] = useState<string | null>(null);
+  const [editDraft, setEditDraft] = useState('');
+  const [showJumpButton, setShowJumpButton] = useState(false);
+
+  const scrollContainerRef = useRef<HTMLDivElement>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
+  const userScrolledUpRef = useRef(false);
+
+  const handleScroll = () => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const isAway = distanceFromBottom > 120;
+    userScrolledUpRef.current = isAway;
+    setShowJumpButton(isAway);
+  };
 
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages.length, messages[messages.length - 1]?.content]);
+    if (!userScrolledUpRef.current) {
+      bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+    }
+  }, [threadMessages.length, threadMessages[threadMessages.length - 1]?.content]);
 
-  // Parse artifacts from all assistant messages
   const parsedMessages = useMemo(() => {
     const allArtifacts: ArtifactItem[] = [];
-    const mapped = messages.map((msg) => {
+    const mapped = threadMessages.map((msg) => {
       if (msg.role !== 'assistant') {
         return { msg, cleanMarkdown: msg.content, artifacts: [] as ArtifactItem[] };
       }
@@ -394,7 +608,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
       return { msg, ...parsed };
     });
     return { mapped, allArtifacts };
-  }, [messages]);
+  }, [threadMessages]);
 
   const lastArtifactSignature = parsedMessages.allArtifacts
     .map((a) => `${a.id}:${a.content.length}`)
@@ -421,6 +635,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
 
   const handleSubmit = () => {
     if ((!input.trim() && attachments.length === 0) || isStreaming) return;
+    userScrolledUpRef.current = false;
     onSendMessage(input.trim(), attachments);
     setInput('');
     setAttachments([]);
@@ -449,7 +664,11 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     }
   };
 
-  const renderMarkdownWithArtifactCards = (cleanMd: string, msgArtifacts: ArtifactItem[]) => {
+  const renderMarkdownWithArtifactCards = (
+    cleanMd: string,
+    msgArtifacts: ArtifactItem[],
+    citations?: ChatMessage['citations']
+  ) => {
     const segments = cleanMd.split(/(:::artifact\[[^\]]+\]:::)/g);
     return segments.map((seg, idx) => {
       const match = seg.match(/^:::artifact\[([^|]+)\|([^|]+)\|([^\]]+)\]:::$/);
@@ -461,7 +680,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
             key={`${id}-${idx}`}
             type="button"
             onClick={() => onOpenArtifact(id)}
-            className="my-2.5 flex w-full max-w-md items-center justify-between gap-3 rounded-xl border border-claude-borderStrong bg-claude-surface px-3.5 py-2.5 text-left transition hover:border-claude-accent/60 hover:bg-claude-surfaceHover"
+            className="my-2.5 flex w-full max-w-md items-center justify-between gap-3 rounded-xl border border-claude-border bg-claude-surface px-3.5 py-2.5 text-left transition hover:border-claude-accent/60 hover:bg-claude-surfaceHover"
           >
             <div className="flex min-w-0 items-center gap-3">
               <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-claude-accentSoft text-claude-accent">
@@ -470,7 +689,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
               <div className="min-w-0">
                 <div className="truncate text-sm font-medium text-claude-text">{title}</div>
                 <div className="text-[11px] text-claude-textMuted">
-                  Click to open Artifact • {type.toUpperCase()} {art ? `v${art.version}` : ''}
+                  Click to open • {type.toUpperCase()} {art ? `v${art.version}` : ''}
                 </div>
               </div>
             </div>
@@ -480,7 +699,14 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
       }
 
       if (!seg.trim()) return null;
-      const html = marked.parse(seg) as string;
+      let html = marked.parse(seg) as string;
+      if (citations && citations.length > 0) {
+        html = html.replace(/\[(\d+)\]/g, (full, numStr) => {
+          const found = citations.find((c) => String(c.index) === numStr);
+          if (!found) return full;
+          return `<a class="citation-chip" href="${found.url}" target="_blank" rel="noreferrer" title="${found.title}">${numStr}</a>`;
+        });
+      }
       return (
         <div
           key={idx}
@@ -491,28 +717,24 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     });
   };
 
-  if (messages.length === 0) {
+  if (threadMessages.length === 0) {
+    const activeChipObj = CATEGORY_CHIPS.find((c) => c.id === selectedCategory);
     return (
       <div className="flex min-w-0 min-h-0 flex-1 flex-col overflow-y-auto bg-claude-bg px-4 py-8">
-        <div className="mx-auto flex min-h-full w-full max-w-2xl flex-col items-center justify-center">
-          <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-claude-accentSoft text-claude-accent shadow-sm">
-            <Sparkles className="h-6 w-6" />
+        <div className="mx-auto flex min-h-full w-full max-w-[720px] flex-col items-center justify-center">
+          <div className="mb-3 flex items-center justify-center text-claude-accent">
+            <Sparkles className="h-7 w-7" />
           </div>
-          <h1 className="text-center font-serif text-3xl font-normal tracking-tight text-claude-text sm:text-4xl">
+          <h1 className="text-center font-serif text-4xl font-normal tracking-tight text-claude-text">
             {greeting}, {userName}
           </h1>
-          <div className="mt-2.5 flex flex-wrap items-center justify-center gap-2 text-xs text-claude-textSecondary">
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-claude-border bg-claude-surface px-3 py-1">
-              <span className="h-1.5 w-1.5 rounded-full bg-claude-accent" />
-              <span className="font-mono text-claude-text">{selectedModel}</span>
-            </span>
-            {activeProject && (
-              <span className="inline-flex items-center gap-1.5 rounded-full border border-claude-border bg-claude-surface px-3 py-1">
-                <FolderKanban className="h-3.5 w-3.5 text-claude-accent" />
-                <span>{activeProject.name}</span>
-              </span>
-            )}
-          </div>
+
+          {activeProject && (
+            <div className="mt-2.5 flex items-center gap-1.5 rounded-full border border-claude-border bg-claude-surface px-3 py-1 text-xs text-claude-textSecondary">
+              <FolderKanban className="h-3.5 w-3.5 text-claude-accent" />
+              <span>{activeProject.name}</span>
+            </div>
+          )}
 
           <div className="mt-7 w-full">
             <ComposerBox
@@ -525,136 +747,252 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
               onSelectModel={onSelectModel}
               agentMode={agentMode}
               onSelectAgentMode={onSelectAgentMode}
+              styles={styles}
+              activeStyleId={activeStyleId}
+              onSelectStyle={onSelectStyle}
+              onManageStyles={onManageStyles}
+              thinking={thinking}
+              onChangeThinking={onChangeThinking}
+              webEnabled={webEnabled}
+              onToggleWeb={onToggleWeb}
+              incognito={incognito}
+              onToggleIncognito={onToggleIncognito}
+              skills={skills}
+              mcpServers={mcpServers}
+              onToggleMcpServer={onToggleMcpServer}
               isStreaming={isStreaming}
-              connectedMcpCount={connectedMcpCount}
               onSend={handleSubmit}
               onStop={onStopStreaming}
               onAttachFiles={handleAttachFiles}
               onCaptureScreen={handleCaptureScreen}
               onOpenMcpModal={onOpenMcpModal}
-              placeholder={`How can I help you today, ${userName}?`}
+              onOpenProjectsModal={onOpenProjectsModal}
+              placeholder="How can I help you today?"
               compact
             />
           </div>
 
-          <div className="mt-6 grid w-full grid-cols-1 gap-2.5 sm:grid-cols-2">
-            {STARTER_CARDS.map((card) => (
-              <button
-                key={card.title}
-                type="button"
-                onClick={() => onSendMessage(card.prompt, [])}
-                className="group rounded-2xl border border-claude-border bg-claude-surface/70 p-3.5 text-left transition hover:border-claude-accent/40 hover:bg-claude-surfaceHover"
-              >
-                <div className="text-xs font-semibold text-claude-text transition group-hover:text-claude-accent">
-                  {card.title}
-                </div>
-                <div className="mt-1 text-[11px] leading-relaxed text-claude-textMuted">
-                  {card.desc}
-                </div>
-              </button>
-            ))}
+          {/* Category Chips */}
+          <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
+            {CATEGORY_CHIPS.map((chip) => {
+              const Icon = chip.icon;
+              const isSelected = selectedCategory === chip.id;
+              return (
+                <button
+                  key={chip.id}
+                  type="button"
+                  onClick={() => setSelectedCategory(isSelected ? null : chip.id)}
+                  className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs transition ${
+                    isSelected
+                      ? 'border-claude-accent bg-claude-accentSoft font-medium text-claude-accent'
+                      : 'border-claude-border bg-claude-surface/70 text-claude-textSecondary hover:bg-claude-surfaceHover hover:text-claude-text'
+                  }`}
+                >
+                  <Icon className="h-3.5 w-3.5" />
+                  <span>{chip.label}</span>
+                </button>
+              );
+            })}
           </div>
+
+          {activeChipObj && (
+            <div className="mt-4 w-full space-y-1.5">
+              {activeChipObj.suggestions.map((sug) => (
+                <button
+                  key={sug}
+                  type="button"
+                  onClick={() => onSendMessage(sug, [])}
+                  className="flex w-full items-center justify-between rounded-xl border border-claude-border bg-claude-surface/70 px-4 py-2.5 text-left text-xs text-claude-textSecondary transition hover:border-claude-accent/40 hover:bg-claude-surfaceHover hover:text-claude-text"
+                >
+                  <span>{sug}</span>
+                  <ArrowUpRight className="h-3.5 w-3.5 shrink-0 text-claude-textMuted" />
+                </button>
+              ))}
+            </div>
+          )}
         </div>
       </div>
     );
   }
 
+  const lastAssistantId = [...threadMessages].reverse().find((m) => m.role === 'assistant')?.id;
+  const lastUserMsg = [...threadMessages].reverse().find((m) => m.role === 'user');
+
   return (
-    <div className="flex min-w-0 min-h-0 flex-1 flex-col bg-claude-bg">
+    <div className="relative flex min-w-0 min-h-0 flex-1 flex-col bg-claude-bg">
       {/* Message Stream */}
-      <div className="min-h-0 flex-1 overflow-y-auto px-4 py-6 sm:px-6">
-        <div className="mx-auto max-w-3xl space-y-6 pb-4">
-          {parsedMessages.mapped.map(({ msg, cleanMarkdown, artifacts }) => (
-            <div
-              key={msg.id}
-              className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}
-            >
-              {msg.role === 'user' ? (
-                <div className="max-w-[82%] rounded-2xl border border-claude-border bg-claude-surface px-4 py-3 text-sm text-claude-text shadow-sm">
-                  {msg.attachments && msg.attachments.length > 0 && (
-                    <div className="mb-2 flex flex-wrap gap-2">
-                      {msg.attachments.map((att) =>
-                        att.dataUrl ? (
-                          <img
-                            key={att.id}
-                            src={att.dataUrl}
-                            alt={att.name}
-                            className="max-h-40 rounded-lg border border-claude-border object-cover"
-                          />
-                        ) : (
-                          <div
-                            key={att.id}
-                            className="inline-flex items-center gap-1.5 rounded-lg border border-claude-border bg-black/20 px-2.5 py-1 text-xs text-claude-textSecondary"
+      <div
+        ref={scrollContainerRef}
+        onScroll={handleScroll}
+        className="min-h-0 flex-1 overflow-y-auto px-4 py-6 sm:px-6"
+      >
+        <div className="mx-auto max-w-[760px] space-y-6 pb-4">
+          {parsedMessages.mapped.map(({ msg, cleanMarkdown, artifacts }) => {
+            const branchInfo = getSiblingInfo(allMessages, msg.id);
+            const isEditing = editingMsgId === msg.id;
+
+            if (msg.role === 'user') {
+              return (
+                <div key={msg.id} className="group">
+                  <div className="rounded-xl bg-claude-surface px-4 py-3 text-[15px] text-claude-text">
+                    {msg.attachments && msg.attachments.length > 0 && (
+                      <div className="mb-2 flex flex-wrap gap-2">
+                        {msg.attachments.map((att) =>
+                          att.dataUrl ? (
+                            <img
+                              key={att.id}
+                              src={att.dataUrl}
+                              alt={att.name}
+                              className="max-h-40 rounded-lg border border-claude-border object-cover"
+                            />
+                          ) : (
+                            <div
+                              key={att.id}
+                              className="inline-flex items-center gap-1.5 rounded-lg border border-claude-border bg-black/20 px-2.5 py-1 text-xs text-claude-textSecondary"
+                            >
+                              <FileText className="h-3.5 w-3.5 text-claude-accent" />
+                              {att.name}
+                            </div>
+                          )
+                        )}
+                      </div>
+                    )}
+
+                    {isEditing ? (
+                      <div className="space-y-2">
+                        <textarea
+                          autoFocus
+                          rows={3}
+                          value={editDraft}
+                          onChange={(e) => setEditDraft(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Escape') {
+                              setEditingMsgId(null);
+                            } else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+                              e.preventDefault();
+                              if (editDraft.trim()) {
+                                onEditMessage(msg.id, editDraft.trim());
+                                setEditingMsgId(null);
+                              }
+                            }
+                          }}
+                          className="w-full resize-y rounded-lg border border-claude-accent bg-claude-input p-2.5 text-sm text-claude-text focus:outline-none"
+                        />
+                        <div className="flex justify-end gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setEditingMsgId(null)}
+                            className="rounded-lg border border-claude-border px-3 py-1 text-xs text-claude-textSecondary hover:bg-claude-surfaceHover"
                           >
-                            <FileText className="h-3.5 w-3.5 text-claude-accent" />
-                            {att.name}
-                          </div>
-                        )
-                      )}
-                    </div>
-                  )}
-                  <div className="whitespace-pre-wrap break-words leading-relaxed">{msg.content}</div>
-                </div>
-              ) : (
-                <div className="min-w-0 flex-1 space-y-2 overflow-hidden">
-                  <div className="flex items-center gap-2 text-xs text-claude-textMuted">
-                    <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-claude-accentSoft text-claude-accent">
-                      <Sparkles className="h-3 w-3" />
-                    </span>
-                    <span className="font-medium text-claude-textSecondary">OpenGravity</span>
-                    {msg.model && (
-                      <span className="truncate rounded bg-claude-surface px-1.5 py-0.5 font-mono text-[10px]">
-                        {msg.model}
-                      </span>
+                            Cancel
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (!editDraft.trim()) return;
+                              onEditMessage(msg.id, editDraft.trim());
+                              setEditingMsgId(null);
+                            }}
+                            className="rounded-lg bg-claude-accent px-3 py-1 text-xs font-medium text-white hover:bg-claude-accentHover"
+                          >
+                            Save &amp; Branch
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="whitespace-pre-wrap break-words leading-relaxed">
+                        {msg.content}
+                      </div>
                     )}
                   </div>
 
-                  {/* Thinking Process Accordion */}
-                  {msg.thinking && (
-                    <ThinkingAccordion thinking={msg.thinking} isStreaming={Boolean(msg.isStreaming)} />
-                  )}
-
-                  {/* Agentic Harness / MCP Tool Calls */}
-                  {msg.toolCalls && msg.toolCalls.length > 0 && (
-                    <div className="space-y-1.5">
-                      {msg.toolCalls.map((tc) => (
-                        <ToolCallCard
-                          key={tc.id}
-                          toolCall={tc}
-                          onDecision={onToolDecision}
-                        />
-                      ))}
-                    </div>
-                  )}
-
-                  {/* Assistant Text + Artifact Cards */}
-                  <div className="min-w-0">
-                    {renderMarkdownWithArtifactCards(cleanMarkdown, artifacts)}
-                  </div>
-
-                  {msg.isStreaming && !msg.content && !msg.thinking && (
-                    <div className="flex items-center gap-2 text-xs text-claude-textMuted">
-                      <span className="h-2 w-2 animate-pulse rounded-full bg-claude-accent" />
-                      OpenCode Go is thinking...
-                    </div>
-                  )}
-
-                  {msg.error && (
-                    <div className="rounded-xl border border-red-500/30 bg-red-500/10 px-3.5 py-2.5 text-xs text-red-300">
-                      {msg.error}
-                    </div>
+                  {!isEditing && (
+                    <MessageActions
+                      message={msg}
+                      branchInfo={branchInfo}
+                      onSelectLeaf={onSelectBranchLeaf}
+                      onEdit={() => {
+                        setEditingMsgId(msg.id);
+                        setEditDraft(msg.content);
+                      }}
+                    />
                   )}
                 </div>
-              )}
-            </div>
-          ))}
+              );
+            }
+
+            return (
+              <div key={msg.id} className="group min-w-0 space-y-2 overflow-hidden">
+                {msg.thinking && (
+                  <ThinkingAccordion
+                    thinking={msg.thinking}
+                    isStreaming={Boolean(msg.isStreaming)}
+                    durationMs={msg.thinkingDurationMs}
+                  />
+                )}
+
+                {msg.toolCalls && msg.toolCalls.length > 0 && (
+                  <div className="space-y-1.5">
+                    {msg.toolCalls.map((tc) => (
+                      <ToolCallCard key={tc.id} toolCall={tc} onDecision={onToolDecision} />
+                    ))}
+                  </div>
+                )}
+
+                <div className="min-w-0">
+                  {renderMarkdownWithArtifactCards(cleanMarkdown, artifacts, msg.citations)}
+                </div>
+
+                {msg.isStreaming && !msg.content && !msg.thinking && (
+                  <ThinkingIndicator />
+                )}
+
+                {msg.citations && msg.citations.length > 0 && (
+                  <SourcesPanel citations={msg.citations} />
+                )}
+
+                {msg.error && (
+                  <div className="rounded-xl border border-red-500/30 bg-red-500/10 px-3.5 py-2.5 text-xs text-red-300">
+                    {msg.error}
+                  </div>
+                )}
+
+                {!msg.isStreaming && (
+                  <MessageActions
+                    message={msg}
+                    isLastAssistant={msg.id === lastAssistantId}
+                    branchInfo={branchInfo}
+                    onSelectLeaf={onSelectBranchLeaf}
+                    onRetry={() => onRetryMessage(msg.id)}
+                    onFeedback={(fb) => onFeedback(msg.id, fb)}
+                  />
+                )}
+              </div>
+            );
+          })}
           <div ref={bottomRef} />
         </div>
       </div>
 
+      {showJumpButton && (
+        <button
+          type="button"
+          onClick={() => {
+            userScrolledUpRef.current = false;
+            setShowJumpButton(false);
+            bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+          }}
+          aria-label="Jump to latest message"
+          className="absolute bottom-28 left-1/2 z-30 flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-claude-borderStrong bg-claude-surface px-3 py-1.5 text-xs font-medium text-claude-text shadow-lg transition hover:bg-claude-surfaceHover"
+        >
+          <ArrowDown className="h-3.5 w-3.5 text-claude-accent" />
+          Jump to latest
+        </button>
+      )}
+
       {/* Bottom Floating Composer */}
       <div className="shrink-0 px-4 pb-4 pt-1 sm:px-6">
-        <div className="mx-auto max-w-3xl">
+        <div className="mx-auto max-w-[760px]">
           <ComposerBox
             input={input}
             setInput={setInput}
@@ -665,14 +1003,33 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
             onSelectModel={onSelectModel}
             agentMode={agentMode}
             onSelectAgentMode={onSelectAgentMode}
+            styles={styles}
+            activeStyleId={activeStyleId}
+            onSelectStyle={onSelectStyle}
+            onManageStyles={onManageStyles}
+            thinking={thinking}
+            onChangeThinking={onChangeThinking}
+            webEnabled={webEnabled}
+            onToggleWeb={onToggleWeb}
+            incognito={incognito}
+            onToggleIncognito={onToggleIncognito}
+            skills={skills}
+            mcpServers={mcpServers}
+            onToggleMcpServer={onToggleMcpServer}
             isStreaming={isStreaming}
-            connectedMcpCount={connectedMcpCount}
             onSend={handleSubmit}
             onStop={onStopStreaming}
             onAttachFiles={handleAttachFiles}
             onCaptureScreen={handleCaptureScreen}
             onOpenMcpModal={onOpenMcpModal}
-            placeholder={`Reply to ${currentModelObj.label}... (Enter to send, Shift+Enter for new line)`}
+            onOpenProjectsModal={onOpenProjectsModal}
+            onArrowUpEmpty={() => {
+              if (lastUserMsg) {
+                setEditingMsgId(lastUserMsg.id);
+                setEditDraft(lastUserMsg.content);
+              }
+            }}
+            placeholder={`Reply to ${currentModelObj.label}...`}
           />
         </div>
       </div>
@@ -680,28 +1037,36 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   );
 };
 
-const ThinkingAccordion: React.FC<{ thinking: string; isStreaming: boolean }> = ({
-  thinking,
-  isStreaming,
-}) => {
+const ThinkingAccordion: React.FC<{
+  thinking: string;
+  isStreaming: boolean;
+  durationMs?: number;
+}> = ({ thinking, isStreaming, durationMs }) => {
   const [open, setOpen] = useState(false);
+  const secs = durationMs ? Math.max(1, Math.round(durationMs / 1000)) : null;
+
   return (
     <div className="my-1.5 overflow-hidden rounded-xl border border-claude-border bg-claude-surface/60">
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
+        aria-label="Toggle thinking process"
         className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-claude-textSecondary transition hover:bg-claude-surfaceHover"
       >
         <Brain className="h-3.5 w-3.5 shrink-0 text-claude-accent" />
         <span className="font-medium">
-          {isStreaming ? 'Thinking process (live)...' : 'Thinking process'}
+          {isStreaming
+            ? 'Thinking...'
+            : secs
+            ? `Thought for ${secs}s`
+            : 'Thought process'}
         </span>
         <ChevronDown
           className={`ml-auto h-3.5 w-3.5 transition-transform ${open ? 'rotate-180' : ''}`}
         />
       </button>
       {open && (
-        <div className="max-h-56 overflow-y-auto border-t border-claude-border bg-black/20 px-3 py-2 font-mono text-[11px] leading-relaxed text-claude-textMuted whitespace-pre-wrap">
+        <div className="max-h-56 overflow-y-auto border-t border-claude-border bg-claude-code px-3 py-2 font-mono text-[11px] leading-relaxed text-claude-textMuted whitespace-pre-wrap">
           {thinking}
         </div>
       )}

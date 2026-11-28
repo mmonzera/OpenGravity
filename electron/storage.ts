@@ -1,12 +1,20 @@
-import { app } from 'electron';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
+import { Database } from 'node-sqlite3-wasm';
 
 export interface StoredState {
   conversations: any[];
   projects: any[];
   settings: any;
+}
+
+export interface StyleRecord {
+  id: string;
+  name: string;
+  instructions: string;
+  builtin: boolean;
+  createdAt: number;
 }
 
 const DEFAULT_OPENCODE_BIN = (() => {
@@ -24,6 +32,41 @@ const DEFAULT_OPENCODE_BIN = (() => {
   if (fs.existsSync(npmBin)) return npmBin;
   return 'opencode';
 })();
+
+export const BUILTIN_STYLES: StyleRecord[] = [
+  {
+    id: 'normal',
+    name: 'Normal',
+    instructions:
+      'Respond naturally with clear structure, balanced depth, and helpful formatting tailored to the user request.',
+    builtin: true,
+    createdAt: 1,
+  },
+  {
+    id: 'concise',
+    name: 'Concise',
+    instructions:
+      'Be crisp and direct. Lead with the answer, use short sentences and tight bullet points, omit filler or repetition, and keep explanations strictly minimal unless asked to expand.',
+    builtin: true,
+    createdAt: 2,
+  },
+  {
+    id: 'explanatory',
+    name: 'Explanatory',
+    instructions:
+      'Teach clearly step by step. Explain underlying concepts, trade-offs, and concrete examples so the user builds lasting intuition while solving the task.',
+    builtin: true,
+    createdAt: 3,
+  },
+  {
+    id: 'formal',
+    name: 'Formal',
+    instructions:
+      'Use a polished, objective, professional tone with precise terminology, complete sentences, and well-organized headings. Avoid slang or casual contractions.',
+    builtin: true,
+    createdAt: 4,
+  },
+];
 
 export const DEFAULT_OPENCODE_GO_MODELS = [
   { id: 'opencode-go/gemini-4-argon', label: 'Gemini 4 Argon', provider: 'opencode-go', supportsThinking: true, supportsVision: true, description: 'OpenCode Go • Fast frontier reasoning' },
@@ -52,8 +95,18 @@ export const DEFAULT_SETTINGS = {
   useOpencodeCliPrimary: true,
   defaultModel: 'opencode-go/gemini-4-argon',
   defaultAgentMode: 'harness-ask',
+  defaultStyleId: 'normal',
+  defaultThinking: 'med',
   spotlightShortcut: 'Alt+Space',
   autoApproveSafeTools: true,
+  memoryEnabled: true,
+  autoExtractMemory: true,
+  disabledSkills: [] as string[],
+  webSearchProvider: 'duckduckgo',
+  searxngUrl: '',
+  braveApiKey: '',
+  tavilyApiKey: '',
+  approvedWebDomains: [] as string[],
   providers: {
     'opencode-go': {
       id: 'opencode-go',
@@ -80,7 +133,7 @@ export const DEFAULT_SETTINGS = {
       id: 'gemini',
       name: 'Google Gemini',
       apiKey: '',
-      baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+      baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
       enabled: true,
     },
     openrouter: {
@@ -100,63 +153,324 @@ export const DEFAULT_SETTINGS = {
   },
 };
 
+function resolveElectronUserDataDir(): string {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const electron = require('electron');
+    if (electron?.app) {
+      return path.join(electron.app.getPath('userData'), 'opengravity-data');
+    }
+  } catch {
+    // Standalone Node test fallback
+  }
+  return path.join(os.homedir(), '.opengravity', 'data');
+}
+
 export class StorageManager {
   private dataDir: string;
-  private stateFile: string;
+  private legacyStateFile: string;
+  private backupStateFile: string;
+  private dbPath: string;
+  private db: Database;
   private state: StoredState;
 
-  constructor() {
-    this.dataDir = path.join(app.getPath('userData'), 'opengravity-data');
+  constructor(customDataDir?: string) {
+    this.dataDir = customDataDir || resolveElectronUserDataDir();
     if (!fs.existsSync(this.dataDir)) {
       fs.mkdirSync(this.dataDir, { recursive: true });
     }
-    this.stateFile = path.join(this.dataDir, 'state.json');
-    this.state = this.load();
+    this.legacyStateFile = path.join(this.dataDir, 'state.json');
+    this.backupStateFile = path.join(this.dataDir, 'state.json.bak');
+    this.dbPath = path.join(this.dataDir, 'opengravity.db');
+    this.db = new Database(this.dbPath);
+
+    this.initSchema();
+    this.seedBuiltinStyles();
+    this.migrateLegacyJsonIfNeeded();
+    this.state = this.loadFromDb();
   }
 
-  private load(): StoredState {
+  getDatabase(): Database {
+    return this.db;
+  }
+
+  close() {
     try {
-      if (fs.existsSync(this.stateFile)) {
-        const raw = fs.readFileSync(this.stateFile, 'utf-8');
-        const parsed = JSON.parse(raw);
-        return {
-          conversations: Array.isArray(parsed.conversations) ? parsed.conversations : [],
-          projects: Array.isArray(parsed.projects) ? parsed.projects : this.createDefaultProjects(),
-          settings: this.mergeSettings(parsed.settings),
-        };
-      }
-    } catch (err) {
-      console.error('Failed to load state:', err);
+      this.db.close();
+    } catch {}
+  }
+
+  private run(sql: string, params: any[] = []) {
+    const stmt = this.db.prepare(sql);
+    try {
+      return stmt.run(params);
+    } finally {
+      stmt.finalize();
     }
+  }
+
+  private get(sql: string, params: any[] = []): any {
+    const stmt = this.db.prepare(sql);
+    try {
+      return stmt.get(params);
+    } finally {
+      stmt.finalize();
+    }
+  }
+
+  private all(sql: string, params: any[] = []): any[] {
+    const stmt = this.db.prepare(sql);
+    try {
+      return stmt.all(params);
+    } finally {
+      stmt.finalize();
+    }
+  }
+
+  private initSchema() {
+    this.db.exec(`
+      PRAGMA journal_mode = DELETE;
+      PRAGMA foreign_keys = ON;
+
+      CREATE TABLE IF NOT EXISTS schema_meta (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS settings (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        data_json TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS projects (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        description TEXT DEFAULT '',
+        workspace_path TEXT NOT NULL,
+        custom_instructions TEXT DEFAULT '',
+        knowledge_docs_json TEXT DEFAULT '[]',
+        always_allowed_tools_json TEXT DEFAULT '[]',
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS conversations (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        project_id TEXT,
+        model TEXT NOT NULL,
+        agent_mode TEXT NOT NULL,
+        starred INTEGER DEFAULT 0,
+        opencode_session_id TEXT,
+        active_leaf_id TEXT,
+        style_id TEXT,
+        thinking TEXT DEFAULT 'med',
+        incognito INTEGER DEFAULT 0,
+        web_enabled INTEGER DEFAULT 0,
+        auto_titled INTEGER DEFAULT 0,
+        artifacts_json TEXT DEFAULT '[]',
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS messages (
+        id TEXT PRIMARY KEY,
+        conversation_id TEXT NOT NULL,
+        parent_id TEXT,
+        seq INTEGER NOT NULL,
+        role TEXT NOT NULL,
+        content TEXT NOT NULL,
+        thinking TEXT,
+        thinking_duration_ms INTEGER,
+        tool_calls_json TEXT,
+        artifacts_json TEXT,
+        attachments_json TEXT,
+        citations_json TEXT,
+        feedback TEXT,
+        model TEXT,
+        error TEXT,
+        created_at INTEGER NOT NULL,
+        FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE CASCADE
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_messages_conv ON messages(conversation_id, seq);
+
+      CREATE TABLE IF NOT EXISTS memories (
+        id TEXT PRIMARY KEY,
+        scope TEXT NOT NULL,
+        project_id TEXT,
+        text TEXT NOT NULL,
+        source TEXT NOT NULL,
+        conv_id TEXT,
+        created_at INTEGER NOT NULL,
+        disabled INTEGER DEFAULT 0
+      );
+
+      CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
+        id UNINDEXED,
+        text
+      );
+
+      CREATE TABLE IF NOT EXISTS styles (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        instructions TEXT NOT NULL,
+        builtin INTEGER DEFAULT 0,
+        created_at INTEGER NOT NULL
+      );
+    `);
+  }
+
+  private seedBuiltinStyles() {
+    for (const s of BUILTIN_STYLES) {
+      this.run(
+        `INSERT OR IGNORE INTO styles (id, name, instructions, builtin, created_at) VALUES (?, ?, ?, 1, ?)`,
+        [s.id, s.name, s.instructions, s.createdAt]
+      );
+    }
+  }
+
+  private getMeta(key: string): string | null {
+    const row = this.get(`SELECT value FROM schema_meta WHERE key = ?`, [key]);
+    return row ? String(row.value) : null;
+  }
+
+  private setMeta(key: string, value: string) {
+    this.run(`INSERT OR REPLACE INTO schema_meta (key, value) VALUES (?, ?)`, [key, value]);
+  }
+
+  private migrateLegacyJsonIfNeeded() {
+    if (this.getMeta('migrated_v1') === '1') return;
+
+    if (fs.existsSync(this.legacyStateFile)) {
+      try {
+        if (!fs.existsSync(this.backupStateFile)) {
+          fs.copyFileSync(this.legacyStateFile, this.backupStateFile);
+        }
+        const raw = fs.readFileSync(this.legacyStateFile, 'utf-8').replace(/^\uFEFF/, '');
+        const parsed = JSON.parse(raw);
+
+        const mergedSettings = this.mergeSettings(parsed.settings);
+        const projects = Array.isArray(parsed.projects) && parsed.projects.length
+          ? parsed.projects
+          : this.createDefaultProjects();
+        const conversations = Array.isArray(parsed.conversations)
+          ? parsed.conversations.map((c: any) => this.normalizeLegacyConversation(c))
+          : [];
+
+        this.db.exec('BEGIN');
+        try {
+          this.persistSettingsInTx(mergedSettings);
+          this.persistProjectsInTx(projects);
+          this.persistConversationsInTx(conversations);
+          this.setMeta('migrated_v1', '1');
+          this.db.exec('COMMIT');
+        } catch (err) {
+          this.db.exec('ROLLBACK');
+          throw err;
+        }
+        return;
+      } catch (err) {
+        console.error('Migration from state.json failed:', err);
+      }
+    }
+
+    // Fresh DB bootstrap
+    const existingSettings = this.get(`SELECT data_json FROM settings WHERE id = 1`);
+    if (!existingSettings) {
+      this.persistSettingsInTx(JSON.parse(JSON.stringify(DEFAULT_SETTINGS)));
+    }
+    const existingProjects = this.get(`SELECT COUNT(*) AS cnt FROM projects`);
+    if (!existingProjects || existingProjects.cnt === 0) {
+      this.persistProjectsInTx(this.createDefaultProjects());
+    }
+    this.setMeta('migrated_v1', '1');
+  }
+
+  private normalizeLegacyConversation(conv: any) {
+    const msgs: any[] = Array.isArray(conv.messages) ? conv.messages : [];
+    const normalizedMsgs = msgs.map((m, idx) => ({
+      ...m,
+      parentId: m.parentId !== undefined ? m.parentId : idx === 0 ? null : msgs[idx - 1].id,
+      isStreaming: false,
+    }));
+    const lastId = normalizedMsgs.length ? normalizedMsgs[normalizedMsgs.length - 1].id : null;
     return {
-      conversations: [],
-      projects: this.createDefaultProjects(),
-      settings: JSON.parse(JSON.stringify(DEFAULT_SETTINGS)),
+      ...conv,
+      activeLeafId: conv.activeLeafId ?? lastId,
+      thinking: conv.thinking || 'med',
+      styleId: conv.styleId || 'normal',
+      incognito: Boolean(conv.incognito),
+      webEnabled: Boolean(conv.webEnabled),
+      autoTitled: Boolean(conv.autoTitled ?? (conv.title && conv.title !== 'New Chat')),
+      messages: normalizedMsgs,
     };
+  }
+
+  getMigrationInfo() {
+    return {
+      dbPath: this.dbPath,
+      hasBackup: fs.existsSync(this.backupStateFile),
+      migratedV1: this.getMeta('migrated_v1') === '1',
+    };
+  }
+
+  rollbackToLegacyJson(): StoredState {
+    if (!fs.existsSync(this.backupStateFile)) {
+      throw new Error('No state.json.bak backup file found to roll back to.');
+    }
+    const raw = fs.readFileSync(this.backupStateFile, 'utf-8').replace(/^\uFEFF/, '');
+    const parsed = JSON.parse(raw);
+    fs.copyFileSync(this.backupStateFile, this.legacyStateFile);
+
+    const mergedSettings = this.mergeSettings(parsed.settings);
+    const projects = Array.isArray(parsed.projects) ? parsed.projects : this.createDefaultProjects();
+    const conversations = Array.isArray(parsed.conversations)
+      ? parsed.conversations.map((c: any) => this.normalizeLegacyConversation(c))
+      : [];
+
+    this.db.exec('BEGIN');
+    try {
+      this.persistSettingsInTx(mergedSettings);
+      this.persistProjectsInTx(projects);
+      this.persistConversationsInTx(conversations);
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+
+    this.state = this.loadFromDb();
+    return this.state;
   }
 
   private mergeSettings(saved: any) {
     const base = JSON.parse(JSON.stringify(DEFAULT_SETTINGS));
     if (!saved) return base;
+    const mergedProviders = { ...base.providers, ...(saved.providers || {}) };
+    if (mergedProviders.gemini?.baseUrl === 'https://generativelanguage.googleapis.com/v1beta') {
+      mergedProviders.gemini.baseUrl = 'https://generativelanguage.googleapis.com/v1beta/openai';
+    }
     return {
       ...base,
       ...saved,
-      providers: {
-        ...base.providers,
-        ...(saved.providers || {}),
-      },
+      providers: mergedProviders,
     };
   }
 
   private createDefaultProjects() {
+    const defaultWorkspace =
+      fs.existsSync(path.join(process.cwd(), 'package.json'))
+        ? process.cwd()
+        : os.homedir();
     return [
       {
-        id: 'proj-opengravity',
-        name: 'OpenGravity Workspace',
-        description: 'Workspace utama untuk pengembangan dan eksperimen dengan OpenCode Go.',
-        workspacePath: 'd:\\Mark Zuckenberg\\OpenGravity',
+        id: 'proj-default',
+        name: 'Default Workspace',
+        description: 'Workspace utama untuk eksperimen coding dan dokumen di OpenGravity.',
+        workspacePath: defaultWorkspace,
         customInstructions:
-          'You are running inside OpenGravity, a Claude Desktop clone powered by OpenCode Go. Prefer clean, production-grade code and interactive artifacts.',
+          'You are running inside OpenGravity, a local-first AI desktop workspace. Prefer clean, production-grade code and interactive artifacts.',
         knowledgeDocs: [],
         alwaysAllowedTools: ['read_file', 'list_directory', 'search_files'],
         createdAt: Date.now(),
@@ -165,11 +479,158 @@ export class StorageManager {
     ];
   }
 
-  private save() {
-    try {
-      fs.writeFileSync(this.stateFile, JSON.stringify(this.state, null, 2), 'utf-8');
-    } catch (err) {
-      console.error('Failed to save state:', err);
+  private loadFromDb(): StoredState {
+    const settingsRow = this.get(`SELECT data_json FROM settings WHERE id = 1`);
+    const settings = settingsRow
+      ? this.mergeSettings(JSON.parse(settingsRow.data_json))
+      : JSON.parse(JSON.stringify(DEFAULT_SETTINGS));
+
+    const projectRows = this.all(`SELECT * FROM projects ORDER BY updated_at DESC`);
+    const projects = projectRows.map((r) => ({
+      id: r.id,
+      name: r.name,
+      description: r.description || '',
+      workspacePath: r.workspace_path,
+      customInstructions: r.custom_instructions || '',
+      knowledgeDocs: safeJsonParse(r.knowledge_docs_json, []),
+      alwaysAllowedTools: safeJsonParse(r.always_allowed_tools_json, []),
+      createdAt: r.created_at,
+      updatedAt: r.updated_at,
+    }));
+
+    const convRows = this.all(`SELECT * FROM conversations ORDER BY updated_at DESC`);
+    const msgRows = this.all(`SELECT * FROM messages ORDER BY conversation_id, seq ASC`);
+
+    const msgsByConv = new Map<string, any[]>();
+    for (const m of msgRows) {
+      const list = msgsByConv.get(m.conversation_id) || [];
+      list.push({
+        id: m.id,
+        parentId: m.parent_id ?? null,
+        role: m.role,
+        content: m.content,
+        thinking: m.thinking || undefined,
+        thinkingDurationMs: m.thinking_duration_ms || undefined,
+        toolCalls: safeJsonParse(m.tool_calls_json, undefined),
+        artifacts: safeJsonParse(m.artifacts_json, undefined),
+        attachments: safeJsonParse(m.attachments_json, undefined),
+        citations: safeJsonParse(m.citations_json, undefined),
+        feedback: m.feedback || null,
+        model: m.model || undefined,
+        error: m.error || undefined,
+        createdAt: m.created_at,
+        isStreaming: false,
+      });
+      msgsByConv.set(m.conversation_id, list);
+    }
+
+    const conversations = convRows.map((c) => {
+      const msgs = msgsByConv.get(c.id) || [];
+      return {
+        id: c.id,
+        title: c.title,
+        projectId: c.project_id || undefined,
+        model: c.model,
+        agentMode: c.agent_mode,
+        starred: Boolean(c.starred),
+        opencodeSessionId: c.opencode_session_id || undefined,
+        activeLeafId: c.active_leaf_id ?? (msgs.length ? msgs[msgs.length - 1].id : null),
+        styleId: c.style_id || 'normal',
+        thinking: c.thinking || 'med',
+        incognito: Boolean(c.incognito),
+        webEnabled: Boolean(c.web_enabled),
+        autoTitled: Boolean(c.auto_titled),
+        artifacts: safeJsonParse(c.artifacts_json, []),
+        messages: msgs,
+        createdAt: c.created_at,
+        updatedAt: c.updated_at,
+      };
+    });
+
+    return { conversations, projects, settings };
+  }
+
+  private persistSettingsInTx(settings: any) {
+    this.run(`INSERT OR REPLACE INTO settings (id, data_json) VALUES (1, ?)`, [
+      JSON.stringify(settings),
+    ]);
+  }
+
+  private persistProjectsInTx(projects: any[]) {
+    this.run(`DELETE FROM projects`);
+    for (const p of projects) {
+      this.run(
+        `INSERT INTO projects (id, name, description, workspace_path, custom_instructions, knowledge_docs_json, always_allowed_tools_json, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          p.id,
+          p.name || 'Untitled Project',
+          p.description || '',
+          p.workspacePath || os.homedir(),
+          p.customInstructions || '',
+          JSON.stringify(p.knowledgeDocs || []),
+          JSON.stringify(p.alwaysAllowedTools || []),
+          p.createdAt || Date.now(),
+          p.updatedAt || Date.now(),
+        ]
+      );
+    }
+  }
+
+  private persistConversationsInTx(conversations: any[]) {
+    this.run(`DELETE FROM messages`);
+    this.run(`DELETE FROM conversations`);
+    for (const c of conversations) {
+      const msgs: any[] = Array.isArray(c.messages) ? c.messages : [];
+      const fallbackLeaf = msgs.length ? msgs[msgs.length - 1].id : null;
+      this.run(
+        `INSERT INTO conversations (id, title, project_id, model, agent_mode, starred, opencode_session_id, active_leaf_id, style_id, thinking, incognito, web_enabled, auto_titled, artifacts_json, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          c.id,
+          c.title || 'New Chat',
+          c.projectId || null,
+          c.model || DEFAULT_SETTINGS.defaultModel,
+          c.agentMode || DEFAULT_SETTINGS.defaultAgentMode,
+          c.starred ? 1 : 0,
+          c.opencodeSessionId || null,
+          c.activeLeafId ?? fallbackLeaf,
+          c.styleId || 'normal',
+          c.thinking || 'med',
+          c.incognito ? 1 : 0,
+          c.webEnabled ? 1 : 0,
+          c.autoTitled ? 1 : 0,
+          JSON.stringify(c.artifacts || []),
+          c.createdAt || Date.now(),
+          c.updatedAt || Date.now(),
+        ]
+      );
+
+      msgs.forEach((m, idx) => {
+        const parentId = m.parentId !== undefined ? m.parentId : idx === 0 ? null : msgs[idx - 1].id;
+        this.run(
+          `INSERT INTO messages (id, conversation_id, parent_id, seq, role, content, thinking, thinking_duration_ms, tool_calls_json, artifacts_json, attachments_json, citations_json, feedback, model, error, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            m.id,
+            c.id,
+            parentId,
+            idx,
+            m.role,
+            m.content || '',
+            m.thinking || null,
+            m.thinkingDurationMs || null,
+            m.toolCalls ? JSON.stringify(m.toolCalls) : null,
+            m.artifacts ? JSON.stringify(m.artifacts) : null,
+            m.attachments ? JSON.stringify(m.attachments) : null,
+            m.citations ? JSON.stringify(m.citations) : null,
+            m.feedback || null,
+            m.model || null,
+            m.error || null,
+            m.createdAt || Date.now(),
+          ]
+        );
+      });
     }
   }
 
@@ -190,22 +651,88 @@ export class StorageManager {
         ...(partial.providers || {}),
       },
     });
-    this.save();
+    this.persistSettingsInTx(this.state.settings);
     return this.state.settings;
   }
 
   saveConversations(conversations: any[]) {
     this.state.conversations = conversations;
-    this.save();
+    this.db.exec('BEGIN');
+    try {
+      this.persistConversationsInTx(conversations);
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      console.error('Failed saving conversations:', err);
+    }
   }
 
   saveProjects(projects: any[]) {
     this.state.projects = projects;
-    this.save();
+    this.db.exec('BEGIN');
+    try {
+      this.persistProjectsInTx(projects);
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      console.error('Failed saving projects:', err);
+    }
   }
 
   getProjectById(projectId?: string) {
     if (!projectId) return undefined;
     return this.state.projects.find((p) => p.id === projectId);
+  }
+
+  // Styles CRUD
+  listStyles(): StyleRecord[] {
+    const rows = this.all(`SELECT * FROM styles ORDER BY builtin DESC, created_at ASC`);
+    return rows.map((r) => ({
+      id: r.id,
+      name: r.name,
+      instructions: r.instructions,
+      builtin: Boolean(r.builtin),
+      createdAt: r.created_at,
+    }));
+  }
+
+  getStyleById(id?: string): StyleRecord {
+    const targetId = id || this.state.settings.defaultStyleId || 'normal';
+    const row = this.get(`SELECT * FROM styles WHERE id = ?`, [targetId]);
+    if (row) {
+      return {
+        id: row.id,
+        name: row.name,
+        instructions: row.instructions,
+        builtin: Boolean(row.builtin),
+        createdAt: row.created_at,
+      };
+    }
+    return BUILTIN_STYLES[0];
+  }
+
+  saveStyle(payload: { id?: string; name: string; instructions: string }): StyleRecord[] {
+    const id = payload.id && !BUILTIN_STYLES.some((b) => b.id === payload.id)
+      ? payload.id
+      : `style-${Date.now()}`;
+    this.run(
+      `INSERT OR REPLACE INTO styles (id, name, instructions, builtin, created_at) VALUES (?, ?, ?, 0, ?)`,
+      [id, payload.name.trim() || 'Custom Style', payload.instructions.trim(), Date.now()]
+    );
+    return this.listStyles();
+  }
+
+  deleteStyle(id: string): StyleRecord[] {
+    this.run(`DELETE FROM styles WHERE id = ? AND builtin = 0`, [id]);
+    return this.listStyles();
+  }
+}
+
+function safeJsonParse<T>(raw: string | null | undefined, fallback: T): T {
+  if (!raw) return fallback;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return fallback;
   }
 }

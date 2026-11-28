@@ -30,6 +30,188 @@ interface PendingRpc {
   timer: NodeJS.Timeout;
 }
 
+export interface OneMcpHubServer {
+  name: string;
+  type: 'stdio' | 'http' | 'sse';
+  command?: string;
+  args?: string[];
+  url?: string;
+  env?: Record<string, string>;
+  tags?: string[];
+  disabled: boolean;
+}
+
+export interface OneMcpPreset {
+  id: string;
+  name: string;
+  description: string;
+  command: string;
+  args: string[];
+  tags: string[];
+  envKeys?: Array<{ key: string; label: string; placeholder?: string }>;
+}
+
+export interface OneMcpHubState {
+  hubConfigPath: string;
+  exists: boolean;
+  servers: OneMcpHubServer[];
+  presets: OneMcpPreset[];
+}
+
+const BUILTIN_1MCP_PRESETS: OneMcpPreset[] = [
+  {
+    id: 'memory',
+    name: 'memory',
+    description: 'Persistent knowledge graph memory across chats.',
+    command: 'npx',
+    args: ['-y', '@modelcontextprotocol/server-memory'],
+    tags: ['core', 'memory'],
+  },
+  {
+    id: 'sequential-thinking',
+    name: 'sequential-thinking',
+    description: 'Structured multi-step reasoning and problem decomposition.',
+    command: 'npx',
+    args: ['-y', '@modelcontextprotocol/server-sequential-thinking'],
+    tags: ['core', 'reasoning'],
+  },
+  {
+    id: 'filesystem',
+    name: 'filesystem',
+    description: 'Read/write/search files in allowed local workspace folders.',
+    command: 'npx',
+    args: ['-y', '@modelcontextprotocol/server-filesystem', 'D:\\Mark Zuckenberg'],
+    tags: ['core', 'files'],
+  },
+  {
+    id: 'context7',
+    name: 'context7',
+    description: 'Up-to-date library & framework documentation lookup.',
+    command: 'npx',
+    args: ['-y', '@upstash/context7-mcp'],
+    tags: ['coding', 'docs'],
+  },
+  {
+    id: 'playwright',
+    name: 'playwright',
+    description: 'Headless/headed browser automation & web inspection.',
+    command: 'npx',
+    args: ['-y', '@playwright/mcp'],
+    tags: ['browser', 'automation'],
+  },
+  {
+    id: 'fetch',
+    name: 'fetch',
+    description: 'Fetch web pages and convert HTML to clean Markdown.',
+    command: 'uvx',
+    args: ['mcp-server-fetch'],
+    tags: ['web', 'fetch'],
+  },
+  {
+    id: 'git',
+    name: 'git',
+    description: 'Inspect git status, diffs, commits, and branches.',
+    command: 'uvx',
+    args: ['mcp-server-git'],
+    tags: ['coding', 'git'],
+  },
+  {
+    id: 'sqlite',
+    name: 'sqlite',
+    description: 'Query and inspect local SQLite databases.',
+    command: 'uvx',
+    args: ['mcp-server-sqlite', '--db-path', 'C:\\Users\\Katsumi\\.config\\1mcp\\data.db'],
+    tags: ['database', 'sql'],
+  },
+  {
+    id: 'github',
+    name: 'github',
+    description: 'GitHub repos, issues, PRs, and code search.',
+    command: 'npx',
+    args: ['-y', '@modelcontextprotocol/server-github'],
+    tags: ['coding', 'github'],
+    envKeys: [{ key: 'GITHUB_PERSONAL_ACCESS_TOKEN', label: 'GitHub Personal Access Token', placeholder: 'ghp_...' }],
+  },
+  {
+    id: 'brave-search',
+    name: 'brave-search',
+    description: 'Web and local search powered by Brave Search API.',
+    command: 'npx',
+    args: ['-y', '@modelcontextprotocol/server-brave-search'],
+    tags: ['web', 'search'],
+    envKeys: [{ key: 'BRAVE_API_KEY', label: 'Brave Search API Key', placeholder: 'BSA...' }],
+  },
+  {
+    id: 'postgres',
+    name: 'postgres',
+    description: 'Read-only PostgreSQL schema inspection and querying.',
+    command: 'npx',
+    args: ['-y', '@modelcontextprotocol/server-postgres', 'postgresql://localhost/mydb'],
+    tags: ['database', 'sql'],
+  },
+];
+
+function stripJsonComments(input: string): string {
+  let out = '';
+  let inString = false;
+  let stringChar = '';
+  let escaped = false;
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i];
+    const next = input[i + 1];
+    if (inString) {
+      out += ch;
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === stringChar) {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      inString = true;
+      stringChar = ch;
+      out += ch;
+      continue;
+    }
+    if (ch === '/' && next === '/') {
+      while (i < input.length && input[i] !== '\n') i++;
+      out += '\n';
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      i += 2;
+      while (i < input.length && !(input[i] === '*' && input[i + 1] === '/')) i++;
+      i++;
+      continue;
+    }
+    out += ch;
+  }
+  return out;
+}
+
+function resolveWindowsSpawn(command: string, args: string[]): { cmd: string; args: string[] } {
+  if (process.platform !== 'win32') {
+    return { cmd: command, args };
+  }
+  const lower = command.toLowerCase();
+  const base = path.basename(lower);
+  const needsCmdWrapper =
+    lower.endsWith('.cmd') ||
+    lower.endsWith('.bat') ||
+    (!lower.endsWith('.exe') && base !== 'node' && base !== 'cmd' && base !== 'cmd.exe');
+
+  if (needsCmdWrapper) {
+    return {
+      cmd: 'cmd.exe',
+      args: ['/d', '/s', '/c', command, ...args],
+    };
+  }
+  return { cmd: command, args };
+}
+
 class StdioMcpClient {
   private proc: ChildProcess | null = null;
   private nextId = 1;
@@ -44,7 +226,8 @@ class StdioMcpClient {
     }
     this.disconnect();
 
-    this.proc = spawn(this.config.command, this.config.args || [], {
+    const resolved = resolveWindowsSpawn(this.config.command, this.config.args || []);
+    this.proc = spawn(resolved.cmd, resolved.args, {
       stdio: ['pipe', 'pipe', 'pipe'],
       env: { ...process.env, ...(this.config.env || {}) },
       windowsHide: true,
@@ -140,7 +323,7 @@ class StdioMcpClient {
       const timer = setTimeout(() => {
         this.pending.delete(id);
         reject(new Error(`MCP request "${method}" timed out`));
-      }, 15000);
+      }, 45000);
       this.pending.set(id, { resolve, reject, timer });
       const payload = JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n';
       this.proc.stdin.write(payload);
@@ -156,9 +339,33 @@ export class McpHost {
     return path.join(os.homedir(), '.config', 'opencode', 'opencode.json');
   }
 
+  private getOpenCodeJsoncConfigPath(): string {
+    return path.join(os.homedir(), '.config', 'opencode', 'opencode.jsonc');
+  }
+
+  getOneMcpConfigPath(): string {
+    return path.join(os.homedir(), '.config', '1mcp', 'mcp.json');
+  }
+
   private getClaudeDesktopConfigPath(): string {
     const appData = process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming');
     return path.join(appData, 'Claude', 'claude_desktop_config.json');
+  }
+
+  private extractOpenCodeServers(ocJson: any): Record<string, any> {
+    const mcp = ocJson?.mcp;
+    if (!mcp || typeof mcp !== 'object') return {};
+    if (mcp.servers && typeof mcp.servers === 'object') {
+      return mcp.servers;
+    }
+    const reserved = new Set(['servers', 'timeout']);
+    const legacy: Record<string, any> = {};
+    for (const [k, v] of Object.entries<any>(mcp)) {
+      if (!reserved.has(k) && v && typeof v === 'object') {
+        legacy[k] = v;
+      }
+    }
+    return legacy;
   }
 
   loadConfigs(): McpServerState[] {
@@ -167,19 +374,27 @@ export class McpHost {
 
     this.servers.clear();
 
-    // 1. Load from ~/.config/opencode/opencode.json
-    const ocPath = this.getOpenCodeConfigPath();
-    if (fs.existsSync(ocPath)) {
+    // 1. Load from ~/.config/opencode/opencode.json (and opencode.jsonc if present)
+    for (const candidate of [this.getOpenCodeConfigPath(), this.getOpenCodeJsoncConfigPath()]) {
+      if (!fs.existsSync(candidate)) continue;
       try {
-        const ocJson = JSON.parse(fs.readFileSync(ocPath, 'utf-8'));
-        const ocServers = ocJson?.mcp?.servers || {};
+        const raw = fs.readFileSync(candidate, 'utf-8').replace(/^\uFEFF/, '');
+        const parsed = JSON.parse(candidate.endsWith('.jsonc') ? stripJsonComments(raw) : raw);
+        const ocServers = this.extractOpenCodeServers(parsed);
         for (const [name, cfg] of Object.entries<any>(ocServers)) {
+          if (this.servers.has(name)) continue;
           const prev = existingStatus.get(name);
           const cmdArr: string[] = Array.isArray(cfg.command)
             ? cfg.command
             : typeof cfg.command === 'string'
             ? [cfg.command, ...(cfg.args || [])]
             : [];
+          const isDisabled =
+            typeof cfg.disabled === 'boolean'
+              ? cfg.disabled
+              : typeof cfg.enabled === 'boolean'
+              ? !cfg.enabled
+              : false;
           this.servers.set(name, {
             name,
             source: 'opencode',
@@ -188,14 +403,14 @@ export class McpHost {
             args: cmdArr.slice(1),
             env: cfg.environment || cfg.env || {},
             url: cfg.url,
-            disabled: Boolean(cfg.disabled),
+            disabled: isDisabled,
             status: prev?.status || 'disconnected',
             error: prev?.error,
             tools: prev?.tools || [],
           });
         }
       } catch (err) {
-        console.error('Failed reading opencode.json:', err);
+        console.error(`Failed reading ${candidate}:`, err);
       }
     }
 
@@ -357,5 +572,81 @@ export class McpHost {
     for (const name of this.clients.keys()) {
       this.disconnectServer(name);
     }
+  }
+
+  private readOneMcpRaw(): { path: string; exists: boolean; json: any } {
+    const hubPath = this.getOneMcpConfigPath();
+    if (!fs.existsSync(hubPath)) {
+      return { path: hubPath, exists: false, json: { mcpServers: {}, serverDefaults: {}, mcpTemplates: {} } };
+    }
+    try {
+      const raw = fs.readFileSync(hubPath, 'utf-8').replace(/^\uFEFF/, '');
+      const parsed = JSON.parse(raw);
+      return {
+        path: hubPath,
+        exists: true,
+        json: {
+          mcpServers: {},
+          serverDefaults: {},
+          mcpTemplates: {},
+          ...parsed,
+        },
+      };
+    } catch {
+      return { path: hubPath, exists: true, json: { mcpServers: {}, serverDefaults: {}, mcpTemplates: {} } };
+    }
+  }
+
+  listHubServers(): OneMcpHubState {
+    const { path: hubConfigPath, exists, json } = this.readOneMcpRaw();
+    const mcpServers = json?.mcpServers || {};
+    const servers: OneMcpHubServer[] = Object.entries<any>(mcpServers).map(([name, cfg]) => ({
+      name,
+      type: cfg.type || (cfg.url ? 'http' : 'stdio'),
+      command: cfg.command,
+      args: Array.isArray(cfg.args) ? cfg.args : [],
+      url: cfg.url,
+      env: cfg.env || {},
+      tags: Array.isArray(cfg.tags) ? cfg.tags : [],
+      disabled: Boolean(cfg.disabled),
+    }));
+    return {
+      hubConfigPath,
+      exists,
+      servers,
+      presets: BUILTIN_1MCP_PRESETS,
+    };
+  }
+
+  addHubServer(payload: {
+    name: string;
+    command: string;
+    args: string[];
+    env?: Record<string, string>;
+    tags?: string[];
+  }): OneMcpHubState {
+    const { path: hubPath, json } = this.readOneMcpRaw();
+    if (!json.mcpServers) json.mcpServers = {};
+    const resolved = resolveWindowsSpawn(payload.command, payload.args || []);
+    json.mcpServers[payload.name] = {
+      type: 'stdio',
+      disabled: false,
+      command: resolved.cmd,
+      args: resolved.args,
+      ...(payload.env && Object.keys(payload.env).length ? { env: payload.env } : {}),
+      ...(payload.tags && payload.tags.length ? { tags: payload.tags } : {}),
+    };
+    fs.mkdirSync(path.dirname(hubPath), { recursive: true });
+    fs.writeFileSync(hubPath, JSON.stringify(json, null, 2), 'utf-8');
+    return this.listHubServers();
+  }
+
+  toggleHubServer(name: string, disabled: boolean): OneMcpHubState {
+    const { path: hubPath, json } = this.readOneMcpRaw();
+    if (json?.mcpServers?.[name]) {
+      json.mcpServers[name].disabled = disabled;
+      fs.writeFileSync(hubPath, JSON.stringify(json, null, 2), 'utf-8');
+    }
+    return this.listHubServers();
   }
 }

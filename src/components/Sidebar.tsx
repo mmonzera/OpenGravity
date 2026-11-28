@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   Plus,
   MessageSquare,
@@ -11,8 +11,14 @@ import {
   Search,
   Sparkles,
   Zap,
+  Layers,
+  MoreHorizontal,
+  Pencil,
+  Brain,
+  SunMoon,
+  ChevronDown,
 } from 'lucide-react';
-import { Conversation, McpServerConfig, Project } from '../types';
+import { Conversation, Project, ThemeMode } from '../types';
 
 interface SidebarProps {
   collapsed: boolean;
@@ -21,6 +27,7 @@ interface SidebarProps {
   activeConversationId: string | null;
   onSelectConversation: (id: string) => void;
   onNewChat: () => void;
+  onRenameConversation: (id: string, title: string) => void;
   onDeleteConversation: (id: string) => void;
   onToggleStar: (id: string) => void;
   projects: Project[];
@@ -28,11 +35,24 @@ interface SidebarProps {
   onSelectProject: (id: string | null) => void;
   onOpenProjectsModal: () => void;
   onOpenMcpModal: () => void;
-  onOpenSettingsModal: () => void;
+  onOpenSettingsModal: (tab?: string) => void;
+  onOpenCommandPalette: () => void;
   onOpenSpotlight: () => void;
-  mcpServers: McpServerConfig[];
-  opencodeHealth: { available: boolean; version: string };
+  onOpenArtifacts?: () => void;
+  hasArtifacts: boolean;
+  theme: ThemeMode;
+  onToggleTheme: () => void;
   userName: string;
+}
+
+function getDateBucket(ts: number): 'Today' | 'Yesterday' | 'Previous 7 days' | 'Older' {
+  const now = new Date();
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const oneDay = 86400000;
+  if (ts >= startOfToday) return 'Today';
+  if (ts >= startOfToday - oneDay) return 'Yesterday';
+  if (ts >= startOfToday - 7 * oneDay) return 'Previous 7 days';
+  return 'Older';
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -42,6 +62,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   activeConversationId,
   onSelectConversation,
   onNewChat,
+  onRenameConversation,
   onDeleteConversation,
   onToggleStar,
   projects,
@@ -50,143 +71,131 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onOpenProjectsModal,
   onOpenMcpModal,
   onOpenSettingsModal,
+  onOpenCommandPalette,
   onOpenSpotlight,
-  mcpServers,
-  opencodeHealth,
+  onOpenArtifacts,
+  hasArtifacts,
+  theme,
+  onToggleTheme,
   userName,
 }) => {
-  const [search, setSearch] = useState('');
+  const [showUserMenu, setShowUserMenu] = useState(false);
+
+  const groupedRecent = useMemo(() => {
+    const recent = conversations.filter((c) => !c.starred);
+    const buckets: Record<'Today' | 'Yesterday' | 'Previous 7 days' | 'Older', Conversation[]> = {
+      Today: [],
+      Yesterday: [],
+      'Previous 7 days': [],
+      Older: [],
+    };
+    for (const c of recent) {
+      buckets[getDateBucket(c.updatedAt || c.createdAt)].push(c);
+    }
+    return buckets;
+  }, [conversations]);
 
   if (collapsed) return null;
 
-  const filtered = conversations.filter((c) =>
-    c.title.toLowerCase().includes(search.toLowerCase())
-  );
-  const starred = filtered.filter((c) => c.starred);
-  const recent = filtered.filter((c) => !c.starred);
-  const connectedMcpCount = mcpServers.filter((s) => s.status === 'connected').length;
+  const starred = conversations.filter((c) => c.starred);
 
   return (
-    <aside className="flex h-full w-[264px] shrink-0 flex-col border-r border-claude-border bg-claude-sidebar select-none">
-      {/* Top Brand Header aligned to h-12 titlebar */}
-      <div className="drag-region flex h-12 shrink-0 items-center justify-between border-b border-claude-border px-3.5">
-        <div className="no-drag flex min-w-0 items-center gap-2.5">
-          <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-claude-accent text-white shadow-sm">
-            <Sparkles className="h-4 w-4" />
-          </div>
-          <div className="min-w-0">
-            <div className="truncate font-serif text-[15px] font-medium leading-none tracking-tight text-claude-text">
-              OpenGravity
-            </div>
-            <div className="mt-1 flex items-center gap-1.5 truncate text-[10px] leading-none text-claude-textMuted">
-              <span
-                className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                  opencodeHealth.available ? 'bg-emerald-400' : 'bg-amber-400'
-                }`}
-              />
-              <span className="truncate">
-                OpenCode Go {opencodeHealth.available ? opencodeHealth.version : 'CLI'}
-              </span>
-            </div>
-          </div>
+    <aside className="flex h-full w-[288px] shrink-0 flex-col border-r border-claude-border bg-claude-sidebar select-none">
+      {/* Top Header */}
+      <div className="drag-region flex h-12 shrink-0 items-center justify-between px-3.5">
+        <div className="no-drag flex min-w-0 items-center gap-2">
+          <Sparkles className="h-4 w-4 shrink-0 text-claude-accent" />
+          <span className="truncate font-serif text-[16px] font-medium tracking-tight text-claude-text">
+            OpenGravity
+          </span>
         </div>
         <button
           type="button"
           onClick={onToggleCollapse}
-          title="Collapse sidebar"
+          aria-label="Collapse sidebar"
           className="no-drag shrink-0 rounded-lg p-1.5 text-claude-textMuted transition hover:bg-claude-surfaceHover hover:text-claude-text"
         >
           <PanelLeftClose className="h-4 w-4" />
         </button>
       </div>
 
-      {/* Primary Actions */}
-      <div className="shrink-0 space-y-1.5 px-3 pb-2 pt-3">
+      {/* Primary Nav */}
+      <div className="shrink-0 space-y-0.5 px-2.5 pb-2 pt-1">
         <button
           type="button"
           onClick={onNewChat}
-          className="flex w-full items-center gap-2 rounded-xl border border-claude-borderStrong bg-claude-surface px-3 py-2 text-sm font-medium text-claude-text shadow-sm transition hover:bg-claude-surfaceHover"
+          className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-xs font-medium text-claude-text transition hover:bg-claude-surfaceHover"
         >
-          <Plus className="h-4 w-4 shrink-0 text-claude-accent" />
+          <Plus className="h-4 w-4 shrink-0 rounded-full bg-claude-accent p-0.5 text-white" />
           <span>New chat</span>
           <span className="ml-auto text-[11px] text-claude-textMuted">Ctrl+N</span>
         </button>
 
         <button
           type="button"
-          onClick={onOpenSpotlight}
-          className="flex w-full items-center gap-2 rounded-xl px-3 py-1.5 text-xs text-claude-textSecondary transition hover:bg-claude-surfaceHover hover:text-claude-text"
+          onClick={onOpenCommandPalette}
+          className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-xs text-claude-textSecondary transition hover:bg-claude-surfaceHover hover:text-claude-text"
         >
-          <Zap className="h-3.5 w-3.5 shrink-0 text-claude-accent" />
-          <span className="truncate">Quick Launcher</span>
-          <span className="ml-auto shrink-0 text-[10px] text-claude-textMuted">Alt+Space</span>
+          <Search className="h-3.5 w-3.5 shrink-0 text-claude-textMuted" />
+          <span>Search</span>
+          <span className="ml-auto text-[11px] text-claude-textMuted">Ctrl+K</span>
         </button>
 
-        <div className="relative pt-0.5">
-          <Search className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-claude-textMuted" />
-          <input
-            type="text"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search chats..."
-            className="w-full rounded-lg border border-claude-border bg-claude-bg/60 py-1.5 pl-8 pr-2.5 text-xs text-claude-text placeholder:text-claude-textMuted focus:border-claude-accent/60 focus:outline-none"
-          />
-        </div>
+        <button
+          type="button"
+          onClick={() => onSelectProject(null)}
+          className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-xs transition ${
+            activeProjectId === null
+              ? 'bg-claude-surface font-medium text-claude-text'
+              : 'text-claude-textSecondary hover:bg-claude-surfaceHover hover:text-claude-text'
+          }`}
+        >
+          <MessageSquare className="h-3.5 w-3.5 shrink-0 text-claude-textMuted" />
+          <span>Chats</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={onOpenProjectsModal}
+          className="flex w-full items-center justify-between gap-2.5 rounded-lg px-2.5 py-1.5 text-xs text-claude-textSecondary transition hover:bg-claude-surfaceHover hover:text-claude-text"
+        >
+          <span className="flex items-center gap-2.5">
+            <FolderKanban className="h-3.5 w-3.5 shrink-0 text-claude-textMuted" />
+            <span>Projects</span>
+          </span>
+          {activeProjectId && (
+            <span className="truncate rounded bg-claude-accentSoft px-1.5 py-0.5 text-[10px] text-claude-accent">
+              {projects.find((p) => p.id === activeProjectId)?.name}
+            </span>
+          )}
+        </button>
+
+        {hasArtifacts && onOpenArtifacts && (
+          <button
+            type="button"
+            onClick={onOpenArtifacts}
+            className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-xs text-claude-textSecondary transition hover:bg-claude-surfaceHover hover:text-claude-text"
+          >
+            <Layers className="h-3.5 w-3.5 shrink-0 text-claude-textMuted" />
+            <span>Artifacts</span>
+          </button>
+        )}
+
+        <button
+          type="button"
+          onClick={() => onOpenSettingsModal('skills')}
+          className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-xs text-claude-textSecondary transition hover:bg-claude-surfaceHover hover:text-claude-text"
+        >
+          <Sparkles className="h-3.5 w-3.5 shrink-0 text-claude-textMuted" />
+          <span>Skills</span>
+        </button>
       </div>
 
-      {/* Scrollable Sections */}
+      {/* Scrollable Conversations */}
       <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-2.5 py-2">
-        {/* Projects */}
-        <div>
-          <div className="mb-1 flex items-center justify-between px-2">
-            <span className="text-[11px] font-semibold uppercase tracking-wider text-claude-textMuted">
-              Projects
-            </span>
-            <button
-              type="button"
-              onClick={onOpenProjectsModal}
-              className="text-[11px] font-medium text-claude-accent hover:underline"
-            >
-              Manage
-            </button>
-          </div>
-          <div className="space-y-0.5">
-            <button
-              type="button"
-              onClick={() => onSelectProject(null)}
-              className={`flex w-full min-w-0 items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition ${
-                activeProjectId === null
-                  ? 'bg-claude-surface font-medium text-claude-text'
-                  : 'text-claude-textSecondary hover:bg-claude-surfaceHover'
-              }`}
-            >
-              <FolderKanban className="h-3.5 w-3.5 shrink-0 text-claude-textMuted" />
-              <span className="min-w-0 flex-1 truncate">All Chats (No Project)</span>
-            </button>
-            {projects.map((p) => (
-              <button
-                key={p.id}
-                type="button"
-                onClick={() => onSelectProject(p.id)}
-                className={`flex w-full min-w-0 items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition ${
-                  activeProjectId === p.id
-                    ? 'bg-claude-accentSoft font-medium text-claude-accent'
-                    : 'text-claude-textSecondary hover:bg-claude-surfaceHover'
-                }`}
-              >
-                <FolderKanban className="h-3.5 w-3.5 shrink-0" />
-                <span className="min-w-0 flex-1 truncate">{p.name}</span>
-              </button>
-            ))}
-          </div>
-        </div>
-
-        {/* Starred */}
         {starred.length > 0 && (
           <div>
-            <div className="mb-1 px-2 text-[11px] font-semibold uppercase tracking-wider text-claude-textMuted">
-              Starred
-            </div>
+            <div className="mb-1 px-2 text-[11px] font-medium text-claude-textMuted">Starred</div>
             <div className="space-y-0.5">
               {starred.map((conv) => (
                 <ConversationRow
@@ -194,6 +203,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   conv={conv}
                   active={conv.id === activeConversationId}
                   onSelect={() => onSelectConversation(conv.id)}
+                  onRename={(t) => onRenameConversation(conv.id, t)}
                   onDelete={() => onDeleteConversation(conv.id)}
                   onToggleStar={() => onToggleStar(conv.id)}
                 />
@@ -202,58 +212,131 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </div>
         )}
 
-        {/* Recents */}
-        <div>
-          <div className="mb-1 px-2 text-[11px] font-semibold uppercase tracking-wider text-claude-textMuted">
-            Recents
-          </div>
-          {recent.length === 0 ? (
-            <div className="px-2 py-2 text-xs text-claude-textMuted">No conversations yet.</div>
-          ) : (
-            <div className="space-y-0.5">
-              {recent.map((conv) => (
-                <ConversationRow
-                  key={conv.id}
-                  conv={conv}
-                  active={conv.id === activeConversationId}
-                  onSelect={() => onSelectConversation(conv.id)}
-                  onDelete={() => onDeleteConversation(conv.id)}
-                  onToggleStar={() => onToggleStar(conv.id)}
-                />
-              ))}
-            </div>
-          )}
-        </div>
+        {conversations.length === 0 ? (
+          <div className="px-2 py-3 text-xs text-claude-textMuted">No conversations yet.</div>
+        ) : (
+          (['Today', 'Yesterday', 'Previous 7 days', 'Older'] as const).map((bucket) => {
+            const list = groupedRecent[bucket];
+            if (list.length === 0) return null;
+            return (
+              <div key={bucket}>
+                <div className="mb-1 px-2 text-[11px] font-medium text-claude-textMuted">
+                  {bucket}
+                </div>
+                <div className="space-y-0.5">
+                  {list.map((conv) => (
+                    <ConversationRow
+                      key={conv.id}
+                      conv={conv}
+                      active={conv.id === activeConversationId}
+                      onSelect={() => onSelectConversation(conv.id)}
+                      onRename={(t) => onRenameConversation(conv.id, t)}
+                      onDelete={() => onDeleteConversation(conv.id)}
+                      onToggleStar={() => onToggleStar(conv.id)}
+                    />
+                  ))}
+                </div>
+              </div>
+            );
+          })
+        )}
       </div>
 
-      {/* Footer: MCP Host & Settings */}
-      <div className="shrink-0 space-y-1 border-t border-claude-border p-2.5">
-        <button
-          type="button"
-          onClick={onOpenMcpModal}
-          className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-xs text-claude-textSecondary transition hover:bg-claude-surfaceHover hover:text-claude-text"
-        >
-          <span className="flex items-center gap-2">
-            <Plug className="h-3.5 w-3.5 shrink-0 text-claude-accent" />
-            <span>MCP Servers</span>
-          </span>
-          <span className="rounded-full bg-claude-surface px-2 py-0.5 text-[10px] text-claude-textMuted">
-            {connectedMcpCount}/{mcpServers.length}
-          </span>
-        </button>
+      {/* Footer User Menu */}
+      <div className="relative shrink-0 border-t border-claude-border p-2.5">
+        {showUserMenu && (
+          <>
+            <div className="fixed inset-0 z-40" onClick={() => setShowUserMenu(false)} />
+            <div className="absolute bottom-full left-2.5 right-2.5 z-50 mb-2 overflow-hidden rounded-xl border border-claude-borderStrong bg-claude-sidebar p-1.5 text-xs shadow-xl">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowUserMenu(false);
+                  onOpenSettingsModal('general');
+                }}
+                className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-claude-textSecondary hover:bg-claude-surfaceHover hover:text-claude-text"
+              >
+                <Settings className="h-3.5 w-3.5" />
+                <span>Settings</span>
+                <span className="ml-auto text-[10px] text-claude-textMuted">Ctrl+,</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowUserMenu(false);
+                  onOpenSettingsModal('capabilities');
+                }}
+                className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-claude-textSecondary hover:bg-claude-surfaceHover hover:text-claude-text"
+              >
+                <Brain className="h-3.5 w-3.5" />
+                <span>Memory &amp; Web</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowUserMenu(false);
+                  onOpenSettingsModal('skills');
+                }}
+                className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-claude-textSecondary hover:bg-claude-surfaceHover hover:text-claude-text"
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                <span>Skills</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowUserMenu(false);
+                  onOpenMcpModal();
+                }}
+                className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-claude-textSecondary hover:bg-claude-surfaceHover hover:text-claude-text"
+              >
+                <Plug className="h-3.5 w-3.5 text-claude-accent" />
+                <span>MCP / Connectors</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowUserMenu(false);
+                  onOpenSpotlight();
+                }}
+                className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-claude-textSecondary hover:bg-claude-surfaceHover hover:text-claude-text"
+              >
+                <Zap className="h-3.5 w-3.5 text-claude-accent" />
+                <span>Quick Launcher</span>
+                <span className="ml-auto text-[10px] text-claude-textMuted">Alt+Space</span>
+              </button>
+              <div className="my-1 border-t border-claude-border" />
+              <button
+                type="button"
+                onClick={() => {
+                  onToggleTheme();
+                  setShowUserMenu(false);
+                }}
+                className="flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-claude-textSecondary hover:bg-claude-surfaceHover hover:text-claude-text"
+              >
+                <span className="flex items-center gap-2.5">
+                  <SunMoon className="h-3.5 w-3.5" />
+                  <span>Theme</span>
+                </span>
+                <span className="capitalize text-[11px] text-claude-textMuted">{theme}</span>
+              </button>
+            </div>
+          </>
+        )}
 
         <button
           type="button"
-          onClick={onOpenSettingsModal}
+          onClick={() => setShowUserMenu((v) => !v)}
+          aria-label="User menu and settings"
           className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-xs text-claude-textSecondary transition hover:bg-claude-surfaceHover hover:text-claude-text"
         >
-          <span className="flex min-w-0 items-center gap-2">
-            <div className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-claude-accent/20 text-[10px] font-bold text-claude-accent">
+          <span className="flex min-w-0 items-center gap-2.5">
+            <div className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-claude-accent/20 text-[11px] font-semibold text-claude-accent">
               {userName.slice(0, 1).toUpperCase()}
             </div>
-            <span className="truncate">{userName}</span>
+            <span className="truncate font-medium text-claude-text">{userName}</span>
           </span>
-          <Settings className="h-3.5 w-3.5 shrink-0 text-claude-textMuted" />
+          <ChevronDown className="h-3.5 w-3.5 shrink-0 text-claude-textMuted" />
         </button>
       </div>
     </aside>
@@ -264,48 +347,115 @@ const ConversationRow: React.FC<{
   conv: Conversation;
   active: boolean;
   onSelect: () => void;
+  onRename: (title: string) => void;
   onDelete: () => void;
   onToggleStar: () => void;
-}> = ({ conv, active, onSelect, onDelete, onToggleStar }) => (
-  <div
-    onClick={onSelect}
-    className={`group flex w-full min-w-0 cursor-pointer items-center justify-between gap-1.5 rounded-lg px-2.5 py-1.5 text-xs transition ${
-      active
-        ? 'bg-claude-surface font-medium text-claude-text shadow-sm'
-        : 'text-claude-textSecondary hover:bg-claude-surfaceHover hover:text-claude-text'
-    }`}
-  >
-    <div className="flex min-w-0 flex-1 items-center gap-2">
-      <MessageSquare className="h-3.5 w-3.5 shrink-0 text-claude-textMuted" />
-      <span className="min-w-0 flex-1 truncate">{conv.title || 'Untitled Chat'}</span>
-    </div>
-    <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition group-hover:opacity-100">
-      <button
-        type="button"
-        onClick={(e) => {
-          e.stopPropagation();
-          onToggleStar();
-        }}
-        className="rounded p-1 hover:bg-black/20"
-        title="Star"
-      >
-        <Star
-          className={`h-3 w-3 ${
-            conv.starred ? 'fill-amber-400 text-amber-400' : 'text-claude-textMuted'
-          }`}
+}> = ({ conv, active, onSelect, onRename, onDelete, onToggleStar }) => {
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(conv.title);
+  const [menuOpen, setMenuOpen] = useState(false);
+
+  const commitRename = () => {
+    const clean = draft.trim();
+    if (clean && clean !== conv.title) {
+      onRename(clean);
+    }
+    setEditing(false);
+  };
+
+  if (editing) {
+    return (
+      <div className="px-1.5 py-1">
+        <input
+          autoFocus
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          onBlur={commitRename}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') commitRename();
+            if (e.key === 'Escape') {
+              setDraft(conv.title);
+              setEditing(false);
+            }
+          }}
+          className="w-full rounded-lg border border-claude-accent bg-claude-input px-2.5 py-1 text-xs text-claude-text focus:outline-none"
         />
-      </button>
+      </div>
+    );
+  }
+
+  return (
+    <div
+      onClick={onSelect}
+      className={`group relative flex w-full min-w-0 cursor-pointer items-center justify-between gap-1.5 rounded-lg px-2.5 py-1.5 text-xs transition ${
+        active
+          ? 'bg-claude-surface font-medium text-claude-text'
+          : 'text-claude-textSecondary hover:bg-claude-surfaceHover hover:text-claude-text'
+      }`}
+    >
+      <span className="min-w-0 flex-1 truncate">{conv.title || 'Untitled Chat'}</span>
       <button
         type="button"
         onClick={(e) => {
           e.stopPropagation();
-          onDelete();
+          setMenuOpen((v) => !v);
         }}
-        className="rounded p-1 text-claude-textMuted hover:bg-black/20 hover:text-red-400"
-        title="Delete"
+        aria-label={`Options for ${conv.title}`}
+        className="rounded p-0.5 text-claude-textMuted opacity-0 transition hover:bg-black/20 hover:text-claude-text group-hover:opacity-100"
       >
-        <Trash2 className="h-3 w-3" />
+        <MoreHorizontal className="h-3.5 w-3.5" />
       </button>
+
+      {menuOpen && (
+        <>
+          <div
+            className="fixed inset-0 z-40"
+            onClick={(e) => {
+              e.stopPropagation();
+              setMenuOpen(false);
+            }}
+          />
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="absolute right-0 top-full z-50 mt-1 w-36 overflow-hidden rounded-xl border border-claude-borderStrong bg-claude-sidebar p-1 text-xs shadow-xl"
+          >
+            <button
+              type="button"
+              onClick={() => {
+                setMenuOpen(false);
+                onToggleStar();
+              }}
+              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-claude-textSecondary hover:bg-claude-surfaceHover hover:text-claude-text"
+            >
+              <Star className={`h-3.5 w-3.5 ${conv.starred ? 'fill-amber-400 text-amber-400' : ''}`} />
+              <span>{conv.starred ? 'Unstar' : 'Star'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMenuOpen(false);
+                setDraft(conv.title);
+                setEditing(true);
+              }}
+              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-claude-textSecondary hover:bg-claude-surfaceHover hover:text-claude-text"
+            >
+              <Pencil className="h-3.5 w-3.5" />
+              <span>Rename</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMenuOpen(false);
+                onDelete();
+              }}
+              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-red-400 hover:bg-red-500/10"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              <span>Delete</span>
+            </button>
+          </div>
+        </>
+      )}
     </div>
-  </div>
-);
+  );
+};

@@ -28,7 +28,7 @@ export const ProjectsModal: React.FC<ProjectsModalProps> = ({
       id: `proj-${Date.now()}`,
       name: 'New Project',
       description: '',
-      workspacePath: 'd:\\Mark Zuckenberg\\OpenGravity',
+      workspacePath: projects[0]?.workspacePath || '',
       customInstructions: '',
       knowledgeDocs: [],
       alwaysAllowedTools: ['read_file', 'list_directory', 'search_files'],
