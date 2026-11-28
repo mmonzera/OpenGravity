@@ -60,7 +60,9 @@ const PROVIDER_TEMPLATES: ProviderTemplate[] = [
     defaultModels: [
       { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash', enabled: true, supportsThinking: true, supportsVision: true, contextWindow: 200000 },
       { id: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro', enabled: true, supportsThinking: true, supportsVision: true, contextWindow: 200000 },
+      { id: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash Lite', enabled: true, supportsThinking: false, supportsVision: true, contextWindow: 200000 },
       { id: 'gemini-2.5-flash-image', label: 'Gemini 2.5 Flash Image · Nano Banana', enabled: true, supportsThinking: false, supportsVision: true, supportsImageGen: true, contextWindow: 128000 },
+      { id: 'gemini-3.1-flash-image', label: 'Gemini 3.1 Flash Image · Nano Banana 2', enabled: true, supportsThinking: false, supportsVision: true, supportsImageGen: true, contextWindow: 128000 },
     ],
   },
   {

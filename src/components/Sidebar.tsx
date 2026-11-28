@@ -17,9 +17,11 @@ import {
   Brain,
   SunMoon,
   ChevronDown,
+  ChevronRight,
   ArrowDownCircle,
   RefreshCw,
   Clock,
+  ArrowRightLeft,
 } from 'lucide-react';
 import { Conversation, Project, ThemeMode, UpdateState } from '../types';
 import { OpenGravityLogo } from './OpenGravityLogo';
@@ -27,6 +29,9 @@ import { OpenGravityLogo } from './OpenGravityLogo';
 interface SidebarProps {
   collapsed: boolean;
   onToggleCollapse: () => void;
+  mainView: 'chat' | 'projects-list' | 'project-detail';
+  viewingProjectId: string | null;
+  activeConversationProjectId?: string;
   conversations: Conversation[];
   activeConversationId: string | null;
   onSelectConversation: (id: string) => void;
@@ -34,10 +39,12 @@ interface SidebarProps {
   onRenameConversation: (id: string, title: string) => void;
   onDeleteConversation: (id: string) => void;
   onToggleStar: (id: string) => void;
+  onMoveConversationToProject: (id: string, projectId: string | undefined) => void;
   projects: Project[];
-  activeProjectId: string | null;
-  onSelectProject: (id: string | null) => void;
-  onOpenProjectsModal: () => void;
+  onOpenChatsView: () => void;
+  onOpenProjectsList: () => void;
+  onOpenProjectDetail: (projectId: string) => void;
+  onCreateNewProject: () => void;
   onOpenSkillsModal: () => void;
   onOpenScheduledModal: () => void;
   onOpenMcpModal: () => void;
@@ -70,6 +77,9 @@ function getDateBucket(ts: number): 'Today' | 'Yesterday' | 'Previous 7 days' | 
 export const Sidebar: React.FC<SidebarProps> = ({
   collapsed,
   onToggleCollapse,
+  mainView,
+  viewingProjectId,
+  activeConversationProjectId,
   conversations,
   activeConversationId,
   onSelectConversation,
@@ -77,10 +87,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onRenameConversation,
   onDeleteConversation,
   onToggleStar,
+  onMoveConversationToProject,
   projects,
-  activeProjectId,
-  onSelectProject,
-  onOpenProjectsModal,
+  onOpenChatsView,
+  onOpenProjectsList,
+  onOpenProjectDetail,
+  onCreateNewProject,
   onOpenSkillsModal,
   onOpenScheduledModal,
   onOpenMcpModal,
@@ -100,10 +112,22 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onInstallUpdate,
 }) => {
   const [showUserMenu, setShowUserMenu] = useState(false);
+  const [projectsExpanded, setProjectsExpanded] = useState(true);
   const isMac = platform === 'darwin';
 
+  const projectChatCountMap = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const c of conversations) {
+      if (c.projectId) {
+        map.set(c.projectId, (map.get(c.projectId) || 0) + 1);
+      }
+    }
+    return map;
+  }, [conversations]);
+
+  // Strictly standalone Regular Chats belong in Recents; Project chats live inside Projects
   const groupedRecent = useMemo(() => {
-    const recent = conversations.filter((c) => !c.starred);
+    const recent = conversations.filter((c) => !c.projectId && !c.starred);
     const buckets: Record<'Today' | 'Yesterday' | 'Previous 7 days' | 'Older', Conversation[]> = {
       Today: [],
       Yesterday: [],
@@ -118,7 +142,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   if (collapsed) return null;
 
-  const starred = conversations.filter((c) => c.starred);
+  const starredProjects = projects.filter((p) => p.starred);
+  const starredConvs = conversations.filter((c) => c.starred);
+  const hasStarred = starredProjects.length > 0 || starredConvs.length > 0;
+  const recentStandaloneCount = conversations.filter((c) => !c.projectId && !c.starred).length;
+
+  const isChatsNavActive = mainView === 'chat' && !activeConversationProjectId;
+  const isProjectsNavActive =
+    mainView === 'projects-list' ||
+    mainView === 'project-detail' ||
+    (mainView === 'chat' && Boolean(activeConversationProjectId));
 
   return (
     <aside className="flex h-full w-[288px] shrink-0 flex-col border-r border-claude-border bg-claude-sidebar select-none">
@@ -168,9 +201,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
         <button
           type="button"
-          onClick={() => onSelectProject(null)}
+          onClick={onOpenChatsView}
           className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-xs transition ${
-            activeProjectId === null
+            isChatsNavActive
               ? 'bg-claude-surface font-medium text-claude-text'
               : 'text-claude-textSecondary hover:bg-claude-surfaceHover hover:text-claude-text'
           }`}
@@ -181,16 +214,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
         <button
           type="button"
-          onClick={onOpenProjectsModal}
-          className="flex w-full items-center justify-between gap-2.5 rounded-lg px-2.5 py-1.5 text-xs text-claude-textSecondary transition hover:bg-claude-surfaceHover hover:text-claude-text"
+          onClick={onOpenProjectsList}
+          className={`flex w-full items-center justify-between gap-2.5 rounded-lg px-2.5 py-1.5 text-xs transition ${
+            isProjectsNavActive
+              ? 'bg-claude-surface font-medium text-claude-text'
+              : 'text-claude-textSecondary hover:bg-claude-surfaceHover hover:text-claude-text'
+          }`}
         >
           <span className="flex items-center gap-2.5">
             <FolderKanban className="h-3.5 w-3.5 shrink-0 text-claude-textMuted" />
             <span>Projects</span>
           </span>
-          {activeProjectId && (
-            <span className="truncate rounded bg-claude-accentSoft px-1.5 py-0.5 text-[10px] text-claude-accent">
-              {projects.find((p) => p.id === activeProjectId)?.name}
+          {projects.length > 0 && (
+            <span className="font-mono text-[10px] text-claude-textMuted">
+              {projects.length}
             </span>
           )}
         </button>
@@ -239,55 +276,173 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </button>
       </div>
 
-      {/* Scrollable Conversations */}
+      {/* Scrollable Sections: Starred, Projects, Recents (Standalone Chats only) */}
       <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-2.5 py-2">
-        {starred.length > 0 && (
+        {hasStarred && (
           <div>
             <div className="mb-1 px-2 text-[11px] font-medium text-claude-textMuted">Starred</div>
             <div className="space-y-0.5">
-              {starred.map((conv) => (
+              {starredProjects.map((proj) => {
+                const isProjActive =
+                  (mainView === 'project-detail' && viewingProjectId === proj.id) ||
+                  (mainView === 'chat' && activeConversationProjectId === proj.id);
+                return (
+                  <button
+                    key={`star-proj-${proj.id}`}
+                    type="button"
+                    onClick={() => onOpenProjectDetail(proj.id)}
+                    className={`flex w-full min-w-0 items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition ${
+                      isProjActive
+                        ? 'bg-claude-surface font-medium text-claude-text'
+                        : 'text-claude-textSecondary hover:bg-claude-surfaceHover hover:text-claude-text'
+                    }`}
+                  >
+                    <FolderKanban className="h-3.5 w-3.5 shrink-0 text-claude-accent" />
+                    <span className="min-w-0 flex-1 truncate">{proj.name}</span>
+                  </button>
+                );
+              })}
+              {starredConvs.map((conv) => (
                 <ConversationRow
                   key={conv.id}
                   conv={conv}
-                  active={conv.id === activeConversationId}
+                  active={mainView === 'chat' && conv.id === activeConversationId}
+                  projects={projects}
                   onSelect={() => onSelectConversation(conv.id)}
                   onRename={(t) => onRenameConversation(conv.id, t)}
                   onDelete={() => onDeleteConversation(conv.id)}
                   onToggleStar={() => onToggleStar(conv.id)}
+                  onMoveToProject={(pid) => onMoveConversationToProject(conv.id, pid)}
                 />
               ))}
             </div>
           </div>
         )}
 
-        {conversations.length === 0 ? (
-          <div className="px-2 py-3 text-xs text-claude-textMuted">No conversations yet.</div>
-        ) : (
-          (['Today', 'Yesterday', 'Previous 7 days', 'Older'] as const).map((bucket) => {
-            const list = groupedRecent[bucket];
-            if (list.length === 0) return null;
-            return (
-              <div key={bucket}>
-                <div className="mb-1 px-2 text-[11px] font-medium text-claude-textMuted">
-                  {bucket}
-                </div>
-                <div className="space-y-0.5">
-                  {list.map((conv) => (
-                    <ConversationRow
-                      key={conv.id}
-                      conv={conv}
-                      active={conv.id === activeConversationId}
-                      onSelect={() => onSelectConversation(conv.id)}
-                      onRename={(t) => onRenameConversation(conv.id, t)}
-                      onDelete={() => onDeleteConversation(conv.id)}
-                      onToggleStar={() => onToggleStar(conv.id)}
-                    />
-                  ))}
-                </div>
-              </div>
-            );
-          })
-        )}
+        {/* Projects Section */}
+        <div>
+          <div className="mb-1 flex items-center justify-between px-2">
+            <button
+              type="button"
+              onClick={() => setProjectsExpanded((v) => !v)}
+              className="flex items-center gap-1 text-[11px] font-medium text-claude-textMuted hover:text-claude-text"
+            >
+              {projectsExpanded ? (
+                <ChevronDown className="h-3 w-3" />
+              ) : (
+                <ChevronRight className="h-3 w-3" />
+              )}
+              <span>Projects</span>
+            </button>
+            <button
+              type="button"
+              onClick={onCreateNewProject}
+              aria-label="New project"
+              title="New project"
+              className="rounded p-0.5 text-claude-textMuted transition hover:bg-claude-surfaceHover hover:text-claude-text"
+            >
+              <Plus className="h-3.5 w-3.5" />
+            </button>
+          </div>
+
+          {projectsExpanded && (
+            <div className="space-y-0.5">
+              {projects.length === 0 ? (
+                <button
+                  type="button"
+                  onClick={onCreateNewProject}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[11px] text-claude-textMuted transition hover:bg-claude-surfaceHover hover:text-claude-text"
+                >
+                  <Plus className="h-3 w-3" />
+                  <span>Create a project</span>
+                </button>
+              ) : (
+                <>
+                  {projects.slice(0, 6).map((proj) => {
+                    const count = projectChatCountMap.get(proj.id) || 0;
+                    const isProjActive =
+                      (mainView === 'project-detail' && viewingProjectId === proj.id) ||
+                      (mainView === 'chat' && activeConversationProjectId === proj.id);
+                    return (
+                      <button
+                        key={proj.id}
+                        type="button"
+                        onClick={() => onOpenProjectDetail(proj.id)}
+                        className={`flex w-full min-w-0 items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition ${
+                          isProjActive
+                            ? 'bg-claude-surface font-medium text-claude-text'
+                            : 'text-claude-textSecondary hover:bg-claude-surfaceHover hover:text-claude-text'
+                        }`}
+                      >
+                        <span className="flex min-w-0 flex-1 items-center gap-2">
+                          <FolderKanban
+                            className={`h-3.5 w-3.5 shrink-0 ${
+                              isProjActive ? 'text-claude-accent' : 'text-claude-textMuted'
+                            }`}
+                          />
+                          <span className="truncate">{proj.name}</span>
+                        </span>
+                        {count > 0 && (
+                          <span className="font-mono text-[10px] text-claude-textMuted">
+                            {count}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                  {projects.length > 6 && (
+                    <button
+                      type="button"
+                      onClick={onOpenProjectsList}
+                      className="w-full rounded-lg px-2.5 py-1 text-left text-[11px] text-claude-textMuted transition hover:bg-claude-surfaceHover hover:text-claude-text"
+                    >
+                      View all ({projects.length})
+                    </button>
+                  )}
+                </>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Recents: Strictly Standalone Chats */}
+        <div>
+          <div className="mb-1 px-2 text-[11px] font-medium text-claude-textMuted">Recents</div>
+          {recentStandaloneCount === 0 ? (
+            <div className="px-2 py-2 text-[11px] text-claude-textMuted">
+              No regular chats yet.
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {(['Today', 'Yesterday', 'Previous 7 days', 'Older'] as const).map((bucket) => {
+                const list = groupedRecent[bucket];
+                if (list.length === 0) return null;
+                return (
+                  <div key={bucket}>
+                    <div className="mb-1 px-2 text-[10px] font-medium uppercase tracking-wider text-claude-textMuted/75">
+                      {bucket}
+                    </div>
+                    <div className="space-y-0.5">
+                      {list.map((conv) => (
+                        <ConversationRow
+                          key={conv.id}
+                          conv={conv}
+                          active={mainView === 'chat' && conv.id === activeConversationId}
+                          projects={projects}
+                          onSelect={() => onSelectConversation(conv.id)}
+                          onRename={(t) => onRenameConversation(conv.id, t)}
+                          onDelete={() => onDeleteConversation(conv.id)}
+                          onToggleStar={() => onToggleStar(conv.id)}
+                          onMoveToProject={(pid) => onMoveConversationToProject(conv.id, pid)}
+                        />
+                      ))}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
       </div>
 
       {/* In-App Update Banner */}
@@ -464,14 +619,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
 const ConversationRow: React.FC<{
   conv: Conversation;
   active: boolean;
+  projects: Project[];
   onSelect: () => void;
   onRename: (title: string) => void;
   onDelete: () => void;
   onToggleStar: () => void;
-}> = ({ conv, active, onSelect, onRename, onDelete, onToggleStar }) => {
+  onMoveToProject: (projectId: string | undefined) => void;
+}> = ({ conv, active, projects, onSelect, onRename, onDelete, onToggleStar, onMoveToProject }) => {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(conv.title);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [showMoveList, setShowMoveList] = useState(false);
 
   const commitRename = () => {
     const clean = draft.trim();
@@ -503,6 +661,7 @@ const ConversationRow: React.FC<{
   }
 
   const convStreaming = Boolean(conv.messages?.some((m) => m.isStreaming));
+  const convProject = conv.projectId ? projects.find((p) => p.id === conv.projectId) : undefined;
 
   return (
     <div
@@ -519,11 +678,17 @@ const ConversationRow: React.FC<{
           title="Generating in background..."
         />
       )}
+      {convProject && (
+        <span title={`Project: ${convProject.name}`} className="shrink-0 text-claude-accent">
+          <FolderKanban className="h-3 w-3" />
+        </span>
+      )}
       <span className="min-w-0 flex-1 truncate">{conv.title || 'Untitled Chat'}</span>
       <button
         type="button"
         onClick={(e) => {
           e.stopPropagation();
+          setShowMoveList(false);
           setMenuOpen((v) => !v);
         }}
         aria-label={`Options for ${conv.title}`}
@@ -543,7 +708,7 @@ const ConversationRow: React.FC<{
           />
           <div
             onClick={(e) => e.stopPropagation()}
-            className="absolute right-0 top-full z-50 mt-1 w-36 overflow-hidden rounded-xl border border-claude-borderStrong bg-claude-sidebar p-1 text-xs shadow-xl"
+            className="absolute right-0 top-full z-50 mt-1 w-48 overflow-hidden rounded-xl border border-claude-borderStrong bg-claude-sidebar p-1 text-xs shadow-xl"
           >
             <button
               type="button"
@@ -568,6 +733,64 @@ const ConversationRow: React.FC<{
               <Pencil className="h-3.5 w-3.5" />
               <span>Rename</span>
             </button>
+
+            {conv.projectId && (
+              <button
+                type="button"
+                onClick={() => {
+                  setMenuOpen(false);
+                  onMoveToProject(undefined);
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-claude-textSecondary hover:bg-claude-surfaceHover hover:text-claude-text"
+              >
+                <ArrowRightLeft className="h-3.5 w-3.5" />
+                <span>Remove from project</span>
+              </button>
+            )}
+
+            {projects.length > 0 && (
+              <div>
+                <button
+                  type="button"
+                  onClick={() => setShowMoveList((v) => !v)}
+                  className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-claude-textSecondary hover:bg-claude-surfaceHover hover:text-claude-text"
+                >
+                  <span className="flex items-center gap-2">
+                    <FolderKanban className="h-3.5 w-3.5" />
+                    <span>Move to project</span>
+                  </span>
+                  <ChevronRight
+                    className={`h-3 w-3 transition-transform ${showMoveList ? 'rotate-90' : ''}`}
+                  />
+                </button>
+                {showMoveList && (
+                  <div className="my-0.5 max-h-36 space-y-0.5 overflow-y-auto border-l border-claude-border pl-2 ml-2">
+                    {projects
+                      .filter((p) => p.id !== conv.projectId)
+                      .map((p) => (
+                        <button
+                          key={p.id}
+                          type="button"
+                          onClick={() => {
+                            setMenuOpen(false);
+                            onMoveToProject(p.id);
+                          }}
+                          className="flex w-full items-center gap-1.5 truncate rounded-md px-2 py-1 text-left text-[11px] text-claude-textSecondary hover:bg-claude-surfaceHover hover:text-claude-text"
+                        >
+                          <FolderKanban className="h-3 w-3 shrink-0 text-claude-accent" />
+                          <span className="truncate">{p.name}</span>
+                        </button>
+                      ))}
+                    {projects.filter((p) => p.id !== conv.projectId).length === 0 && (
+                      <div className="px-2 py-1 text-[10px] text-claude-textMuted">
+                        Already in this project
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
             <button
               type="button"
               onClick={() => {

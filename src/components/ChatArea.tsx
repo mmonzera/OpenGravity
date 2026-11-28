@@ -189,7 +189,7 @@ const CATEGORY_CHIPS: Array<{
   },
 ];
 
-interface ComposerBoxProps {
+export interface ComposerBoxProps {
   input: string;
   setInput: (val: string) => void;
   attachments: AttachmentItem[];
@@ -240,7 +240,7 @@ interface ComposerBoxProps {
   compact?: boolean;
 }
 
-const ComposerBox: React.FC<ComposerBoxProps> = ({
+export const ComposerBox: React.FC<ComposerBoxProps> = ({
   input,
   setInput,
   attachments,

@@ -18,6 +18,8 @@ import {
   TerminalSquare,
   Columns2,
   Volume2,
+  Plus,
+  ArrowRightLeft,
 } from 'lucide-react';
 import {
   AgentMode,
@@ -46,7 +48,7 @@ import { ArtifactPanel } from './components/ArtifactPanel';
 import { CoworkPanel } from './components/CoworkPanel';
 import { BrowserPane } from './components/BrowserPane';
 import { SandboxModal } from './components/SandboxModal';
-import { ProjectsModal } from './components/ProjectsModal';
+import { ProjectsView } from './components/ProjectsView';
 import { McpManagerModal } from './components/McpManagerModal';
 import { SettingsModal, SettingsTab } from './components/SettingsModal';
 import { SkillsModal } from './components/SkillsModal';
@@ -75,7 +77,10 @@ const MainWorkspace: React.FC = () => {
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
   const [projects, setProjects] = useState<Project[]>([]);
-  const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
+  const [mainView, setMainView] = useState<'chat' | 'projects-list' | 'project-detail'>('chat');
+  const [viewingProjectId, setViewingProjectId] = useState<string | null>(null);
+  const [draftProjectId, setDraftProjectId] = useState<string | null>(null);
+  const [createProjectTrigger, setCreateProjectTrigger] = useState(0);
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [models, setModels] = useState<ModelOption[]>([]);
   const [mcpServers, setMcpServers] = useState<McpServerConfig[]>([]);
@@ -119,7 +124,6 @@ const MainWorkspace: React.FC = () => {
   const [draftAppendText, setDraftAppendText] = useState('');
 
   // Modals & Overlays
-  const [showProjectsModal, setShowProjectsModal] = useState(false);
   const [showSkillsModal, setShowSkillsModal] = useState(false);
   const [showScheduledModal, setShowScheduledModal] = useState(false);
   const [showMcpModal, setShowMcpModal] = useState(false);
@@ -189,7 +193,10 @@ const MainWorkspace: React.FC = () => {
       if (state.settings?.defaultThinking) setDraftThinking(state.settings.defaultThinking);
       if (state.settings?.voiceAutoSpeak) setVoiceMode(true);
       if (state.conversations?.length) {
-        setActiveConversationId(state.conversations[0].id);
+        const latestStandalone = state.conversations.find((c: Conversation) => !c.projectId);
+        if (latestStandalone) {
+          setActiveConversationId(latestStandalone.id);
+        }
         if (state.conversations.length > 1) {
           setSecondaryConvId(state.conversations[1].id);
         }
@@ -445,9 +452,14 @@ const MainWorkspace: React.FC = () => {
   );
 
   const activeProject = useMemo(() => {
-    const pid = activeConversation?.projectId ?? activeProjectId;
-    return projects.find((p) => p.id === pid);
-  }, [projects, activeConversation?.projectId, activeProjectId]);
+    const pid = activeConversation ? activeConversation.projectId : draftProjectId;
+    return pid ? projects.find((p) => p.id === pid) : undefined;
+  }, [projects, activeConversation, draftProjectId]);
+
+  const viewingProject = useMemo(
+    () => (viewingProjectId ? projects.find((p) => p.id === viewingProjectId) : undefined),
+    [projects, viewingProjectId]
+  );
 
   const secondaryConversation = useMemo(
     () => conversations.find((c) => c.id === secondaryConvId) || null,
@@ -460,11 +472,6 @@ const MainWorkspace: React.FC = () => {
   const isSecondaryStreaming = Boolean(secondaryThread.some((m) => m.isStreaming));
 
   const isStreaming = Boolean(activeThread.some((m) => m.isStreaming));
-
-  const visibleConversations = useMemo(() => {
-    if (!activeProjectId) return conversations;
-    return conversations.filter((c) => c.projectId === activeProjectId);
-  }, [conversations, activeProjectId]);
 
   const maybeAutoTitle = async (conv: Conversation) => {
     if (conv.autoTitled) return;
@@ -536,6 +543,8 @@ const MainWorkspace: React.FC = () => {
   };
 
   const handleNewChat = () => {
+    setMainView('chat');
+    setDraftProjectId(null);
     setActiveConversationId(null);
     setArtifacts([]);
     setShowArtifactPanel(false);
@@ -550,7 +559,7 @@ const MainWorkspace: React.FC = () => {
     assistantMsg: ChatMessage,
     resetOpencodeSession = false
   ) => {
-    const proj = projects.find((p) => p.id === (conv.projectId ?? activeProjectId));
+    const proj = conv.projectId ? projects.find((p) => p.id === conv.projectId) : undefined;
     window.openGravity.sendMessage({
       conversationId: conv.id,
       messageId: assistantMsg.id,
@@ -563,7 +572,7 @@ const MainWorkspace: React.FC = () => {
       researchMode: Boolean(conv.researchMode),
       activeTasks: (conv.tasks || []).map((t) => ({ title: t.title, status: t.status })),
       projectId: proj?.id,
-      workspacePath: proj?.workspacePath,
+      workspacePath: proj?.workspacePath || undefined,
       opencodeSessionId: resetOpencodeSession ? undefined : conv.opencodeSessionId,
       messages: historyUpToUser.map((m) => ({
         role: m.role,
@@ -645,9 +654,13 @@ const MainWorkspace: React.FC = () => {
     }
   };
 
-  const handleSendMessage = async (text: string, attachments: AttachmentItem[]) => {
-    let workingConv = activeConversation;
-    let workingThread = activeThread;
+  const handleSendMessage = async (
+    text: string,
+    attachments: AttachmentItem[],
+    overrideProjectId?: string
+  ) => {
+    let workingConv = overrideProjectId ? null : activeConversation;
+    let workingThread = overrideProjectId ? [] : activeThread;
     const modelForTurn = workingConv?.model || selectedModel;
     const modeForTurn = workingConv?.agentMode || agentMode;
 
@@ -702,10 +715,11 @@ const MainWorkspace: React.FC = () => {
 
     if (!workingConv) {
       const targetConvId = `conv-${now}`;
+      const resolvedProjId = overrideProjectId ?? (draftProjectId || undefined);
       targetConv = {
         id: targetConvId,
         title: text.slice(0, 46) || 'New Chat',
-        projectId: activeProjectId || undefined,
+        projectId: resolvedProjId,
         model: modelForTurn,
         agentMode: modeForTurn,
         styleId: draftStyleId,
@@ -738,6 +752,12 @@ const MainWorkspace: React.FC = () => {
     }
 
     setConversations(nextConversations);
+    setMainView('chat');
+    setDraftProjectId(null);
+    if (overrideProjectId) {
+      setArtifacts([]);
+      setShowArtifactPanel(false);
+    }
     setActiveConversationId(targetConv.id);
     window.openGravity.saveConversations(nextConversations);
     dispatchGeneration(targetConv, historyForBridge, assistantMsg, modelChanged);
@@ -907,6 +927,48 @@ const MainWorkspace: React.FC = () => {
     const next = conversations.map((c) => (c.id === id ? { ...c, starred: !c.starred } : c));
     setConversations(next);
     window.openGravity.saveConversations(next);
+  };
+
+  const handleMoveConversationToProject = (convId: string, projectId: string | undefined) => {
+    const next = conversations.map((c) =>
+      c.id === convId
+        ? { ...c, projectId, opencodeSessionId: undefined, updatedAt: Date.now() }
+        : c
+    );
+    setConversations(next);
+    window.openGravity.saveConversations(next);
+    if (projectId) {
+      const targetProj = projects.find((p) => p.id === projectId);
+      pushToast({
+        kind: 'success',
+        title: 'Moved to project',
+        description: targetProj ? `Chat moved to "${targetProj.name}".` : undefined,
+      });
+    } else {
+      pushToast({
+        kind: 'success',
+        title: 'Moved to Regular Chats',
+      });
+    }
+  };
+
+  const handleDeleteProject = (projectId: string) => {
+    const nextProjects = projects.filter((p) => p.id !== projectId);
+    const nextConvs = conversations.map((c) =>
+      c.projectId === projectId ? { ...c, projectId: undefined, opencodeSessionId: undefined } : c
+    );
+    setProjects(nextProjects);
+    setConversations(nextConvs);
+    window.openGravity.saveProjects(nextProjects);
+    window.openGravity.saveConversations(nextConvs);
+    if (viewingProjectId === projectId) {
+      setViewingProjectId(null);
+      setMainView('projects-list');
+    }
+    if (draftProjectId === projectId) {
+      setDraftProjectId(null);
+    }
+    pushToast({ kind: 'info', title: 'Project deleted' });
   };
 
   const handleExport = async (format: 'md' | 'json' | 'pdf') => {
@@ -1123,7 +1185,7 @@ const MainWorkspace: React.FC = () => {
       targetConv = {
         id: `conv-split-${now}`,
         title: `Split: ${text.slice(0, 36) || 'Session'}`,
-        projectId: activeProjectId || undefined,
+        projectId: undefined,
         model: secondaryModel,
         agentMode,
         styleId: draftStyleId,
@@ -1259,9 +1321,14 @@ const MainWorkspace: React.FC = () => {
       <Sidebar
         collapsed={sidebarCollapsed}
         onToggleCollapse={() => setSidebarCollapsed(true)}
-        conversations={visibleConversations}
+        mainView={mainView}
+        viewingProjectId={viewingProjectId}
+        activeConversationProjectId={activeProject?.id}
+        conversations={conversations}
         activeConversationId={activeConversationId}
         onSelectConversation={(id) => {
+          setMainView('chat');
+          setDraftProjectId(null);
           setActiveConversationId(id);
           setArtifacts([]);
           setShowArtifactPanel(false);
@@ -1270,10 +1337,29 @@ const MainWorkspace: React.FC = () => {
         onRenameConversation={handleRenameConversation}
         onDeleteConversation={(id) => setConfirmDeleteId(id)}
         onToggleStar={handleToggleStar}
+        onMoveConversationToProject={handleMoveConversationToProject}
         projects={projects}
-        activeProjectId={activeProjectId}
-        onSelectProject={(pid) => setActiveProjectId(pid)}
-        onOpenProjectsModal={() => setShowProjectsModal(true)}
+        onOpenChatsView={() => {
+          setMainView('chat');
+          if (activeConversation?.projectId) {
+            const latestStandalone = conversations.find((c) => !c.projectId);
+            setActiveConversationId(latestStandalone?.id || null);
+            setDraftProjectId(null);
+            setArtifacts([]);
+            setShowArtifactPanel(false);
+          }
+        }}
+        onOpenProjectsList={() => {
+          setMainView('projects-list');
+        }}
+        onOpenProjectDetail={(pid) => {
+          setViewingProjectId(pid);
+          setMainView('project-detail');
+        }}
+        onCreateNewProject={() => {
+          setMainView('projects-list');
+          setCreateProjectTrigger((n) => n + 1);
+        }}
         onOpenSkillsModal={() => setShowSkillsModal(true)}
         onOpenScheduledModal={() => setShowScheduledModal(true)}
         onOpenMcpModal={() => setShowMcpModal(true)}
@@ -1316,147 +1402,243 @@ const MainWorkspace: React.FC = () => {
               </button>
             )}
 
-            {activeConversation ? (
-              renamingHeader ? (
-                <input
-                  autoFocus
-                  value={headerRenameVal}
-                  onChange={(e) => setHeaderRenameVal(e.target.value)}
-                  onBlur={() => {
-                    if (headerRenameVal.trim()) {
-                      handleRenameConversation(activeConversation.id, headerRenameVal.trim());
-                    }
-                    setRenamingHeader(false);
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' && headerRenameVal.trim()) {
-                      handleRenameConversation(activeConversation.id, headerRenameVal.trim());
-                      setRenamingHeader(false);
-                    } else if (e.key === 'Escape') {
-                      setRenamingHeader(false);
-                    }
-                  }}
-                  className="rounded-lg border border-claude-accent bg-claude-input px-2.5 py-1 text-xs text-claude-text focus:outline-none"
-                />
-              ) : (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => setShowHeaderMenu((v) => !v)}
-                    aria-label="Conversation options"
-                    className="flex max-w-[360px] items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-medium text-claude-text transition hover:bg-claude-surfaceHover"
-                  >
-                    {activeIncognito && <EyeOff className="h-3.5 w-3.5 text-claude-textMuted" />}
-                    <span className="truncate">{activeConversation.title || 'New Chat'}</span>
-                    <ChevronDown className="h-3.5 w-3.5 shrink-0 text-claude-textMuted" />
-                  </button>
-
-                  {showHeaderMenu && (
-                    <>
-                      <div className="fixed inset-0 z-40" onClick={() => setShowHeaderMenu(false)} />
-                      <div className="absolute left-0 top-full z-50 mt-1 w-52 overflow-hidden rounded-xl border border-claude-borderStrong bg-claude-sidebar p-1.5 text-xs shadow-xl">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setShowHeaderMenu(false);
-                            setHeaderRenameVal(activeConversation.title);
-                            setRenamingHeader(true);
-                          }}
-                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-claude-textSecondary hover:bg-claude-surfaceHover hover:text-claude-text"
-                        >
-                          <Pencil className="h-3.5 w-3.5" /> Rename chat
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setShowHeaderMenu(false);
-                            handleToggleStar(activeConversation.id);
-                          }}
-                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-claude-textSecondary hover:bg-claude-surfaceHover hover:text-claude-text"
-                        >
-                          <Star
-                            className={`h-3.5 w-3.5 ${
-                              activeConversation.starred ? 'fill-amber-400 text-amber-400' : ''
-                            }`}
-                          />
-                          {activeConversation.starred ? 'Unstar' : 'Star chat'}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setShowHeaderMenu(false);
-                            setShowProjectsModal(true);
-                          }}
-                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-claude-textSecondary hover:bg-claude-surfaceHover hover:text-claude-text"
-                        >
-                          <FolderKanban className="h-3.5 w-3.5" /> Project settings
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setShowHeaderMenu(false);
-                            handleCreateSkillFromChat();
-                          }}
-                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-claude-textSecondary hover:bg-claude-surfaceHover hover:text-claude-text"
-                        >
-                          <Sparkles className="h-3.5 w-3.5 text-claude-accent" /> Create skill from chat
-                        </button>
-                        <div className="my-1 border-t border-claude-border" />
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setShowHeaderMenu(false);
-                            handleExport('md');
-                          }}
-                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-claude-textSecondary hover:bg-claude-surfaceHover hover:text-claude-text"
-                        >
-                          <Download className="h-3.5 w-3.5" /> Export Markdown
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setShowHeaderMenu(false);
-                            handleExport('json');
-                          }}
-                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-claude-textSecondary hover:bg-claude-surfaceHover hover:text-claude-text"
-                        >
-                          <Download className="h-3.5 w-3.5" /> Export JSON
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setShowHeaderMenu(false);
-                            handleExport('pdf');
-                          }}
-                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-claude-textSecondary hover:bg-claude-surfaceHover hover:text-claude-text"
-                        >
-                          <Download className="h-3.5 w-3.5 text-claude-accent" /> Export PDF
-                        </button>
-                        <div className="my-1 border-t border-claude-border" />
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setShowHeaderMenu(false);
-                            setConfirmDeleteId(activeConversation.id);
-                          }}
-                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-red-400 hover:bg-red-500/10"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" /> Delete chat
-                        </button>
-                      </div>
-                    </>
-                  )}
-                </>
-              )
+            {mainView === 'projects-list' ? (
+              <div className="flex items-center gap-1.5 text-xs font-medium text-claude-text">
+                <FolderKanban className="h-3.5 w-3.5 text-claude-accent" />
+                <span>Projects</span>
+              </div>
+            ) : mainView === 'project-detail' ? (
+              <div className="flex min-w-0 items-center gap-1.5 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setMainView('projects-list')}
+                  className="rounded-md px-1.5 py-0.5 text-claude-textMuted transition hover:bg-claude-surfaceHover hover:text-claude-text"
+                >
+                  Projects
+                </button>
+                <span className="text-claude-textMuted">/</span>
+                <span className="flex min-w-0 items-center gap-1.5 font-medium text-claude-text">
+                  <FolderKanban className="h-3.5 w-3.5 shrink-0 text-claude-accent" />
+                  <span className="truncate">{viewingProject?.name || 'Project'}</span>
+                </span>
+              </div>
             ) : (
-              <span className="text-xs font-medium text-claude-textSecondary">New Chat</span>
-            )}
+              <>
+                {activeProject && (
+                  <div className="flex min-w-0 items-center gap-1 text-xs">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setViewingProjectId(activeProject.id);
+                        setMainView('project-detail');
+                      }}
+                      title={`Back to "${activeProject.name}" project workspace`}
+                      className="inline-flex max-w-[180px] items-center gap-1.5 rounded-lg border border-claude-border bg-claude-surface/70 px-2 py-1 text-xs font-medium text-claude-textSecondary transition hover:border-claude-accent/40 hover:bg-claude-surfaceHover hover:text-claude-text"
+                    >
+                      <FolderKanban className="h-3.5 w-3.5 shrink-0 text-claude-accent" />
+                      <span className="truncate">{activeProject.name}</span>
+                    </button>
+                    <span className="px-0.5 text-claude-textMuted">/</span>
+                  </div>
+                )}
 
-            {activeProject && (
-              <span className="hidden items-center gap-1 rounded-md border border-claude-border bg-claude-surface px-2 py-0.5 text-[11px] text-claude-textMuted sm:inline-flex">
-                <FolderKanban className="h-3 w-3 text-claude-accent" />
-                {activeProject.name}
-              </span>
+                {activeConversation ? (
+                  renamingHeader ? (
+                    <input
+                      autoFocus
+                      value={headerRenameVal}
+                      onChange={(e) => setHeaderRenameVal(e.target.value)}
+                      onBlur={() => {
+                        if (headerRenameVal.trim()) {
+                          handleRenameConversation(activeConversation.id, headerRenameVal.trim());
+                        }
+                        setRenamingHeader(false);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && headerRenameVal.trim()) {
+                          handleRenameConversation(activeConversation.id, headerRenameVal.trim());
+                          setRenamingHeader(false);
+                        } else if (e.key === 'Escape') {
+                          setRenamingHeader(false);
+                        }
+                      }}
+                      className="rounded-lg border border-claude-accent bg-claude-input px-2.5 py-1 text-xs text-claude-text focus:outline-none"
+                    />
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => setShowHeaderMenu((v) => !v)}
+                        aria-label="Conversation options"
+                        className="flex max-w-[320px] items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-medium text-claude-text transition hover:bg-claude-surfaceHover"
+                      >
+                        {activeIncognito && <EyeOff className="h-3.5 w-3.5 text-claude-textMuted" />}
+                        <span className="truncate">{activeConversation.title || 'New Chat'}</span>
+                        <ChevronDown className="h-3.5 w-3.5 shrink-0 text-claude-textMuted" />
+                      </button>
+
+                      {activeProject && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMainView('chat');
+                            setDraftProjectId(activeProject.id);
+                            setActiveConversationId(null);
+                            setArtifacts([]);
+                            setShowArtifactPanel(false);
+                          }}
+                          title={`New chat inside ${activeProject.name}`}
+                          className="hidden items-center gap-1 rounded-lg border border-claude-border px-2 py-0.5 text-[11px] text-claude-textMuted transition hover:bg-claude-surfaceHover hover:text-claude-text sm:inline-flex"
+                        >
+                          <Plus className="h-3 w-3" />
+                          <span>New in project</span>
+                        </button>
+                      )}
+
+                      {showHeaderMenu && (
+                        <>
+                          <div className="fixed inset-0 z-40" onClick={() => setShowHeaderMenu(false)} />
+                          <div className="absolute left-0 top-full z-50 mt-1 w-56 overflow-hidden rounded-xl border border-claude-borderStrong bg-claude-sidebar p-1.5 text-xs shadow-xl">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setShowHeaderMenu(false);
+                                setHeaderRenameVal(activeConversation.title);
+                                setRenamingHeader(true);
+                              }}
+                              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-claude-textSecondary hover:bg-claude-surfaceHover hover:text-claude-text"
+                            >
+                              <Pencil className="h-3.5 w-3.5" /> Rename chat
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setShowHeaderMenu(false);
+                                handleToggleStar(activeConversation.id);
+                              }}
+                              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-claude-textSecondary hover:bg-claude-surfaceHover hover:text-claude-text"
+                            >
+                              <Star
+                                className={`h-3.5 w-3.5 ${
+                                  activeConversation.starred ? 'fill-amber-400 text-amber-400' : ''
+                                }`}
+                              />
+                              {activeConversation.starred ? 'Unstar' : 'Star chat'}
+                            </button>
+
+                            {activeProject ? (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setShowHeaderMenu(false);
+                                    setViewingProjectId(activeProject.id);
+                                    setMainView('project-detail');
+                                  }}
+                                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-claude-textSecondary hover:bg-claude-surfaceHover hover:text-claude-text"
+                                >
+                                  <FolderKanban className="h-3.5 w-3.5 text-claude-accent" /> Open project workspace
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setShowHeaderMenu(false);
+                                    handleMoveConversationToProject(activeConversation.id, undefined);
+                                  }}
+                                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-claude-textSecondary hover:bg-claude-surfaceHover hover:text-claude-text"
+                                >
+                                  <ArrowRightLeft className="h-3.5 w-3.5" /> Move to Regular Chats
+                                </button>
+                              </>
+                            ) : (
+                              projects.length > 0 && (
+                                <div className="my-1 border-y border-claude-border py-1">
+                                  <div className="px-2.5 py-1 text-[10px] font-medium uppercase tracking-wider text-claude-textMuted">
+                                    Move to project
+                                  </div>
+                                  <div className="max-h-32 space-y-0.5 overflow-y-auto">
+                                    {projects.map((p) => (
+                                      <button
+                                        key={p.id}
+                                        type="button"
+                                        onClick={() => {
+                                          setShowHeaderMenu(false);
+                                          handleMoveConversationToProject(activeConversation.id, p.id);
+                                        }}
+                                        className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1 text-left text-claude-textSecondary hover:bg-claude-surfaceHover hover:text-claude-text"
+                                      >
+                                        <FolderKanban className="h-3 w-3 shrink-0 text-claude-accent" />
+                                        <span className="truncate">{p.name}</span>
+                                      </button>
+                                    ))}
+                                  </div>
+                                </div>
+                              )
+                            )}
+
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setShowHeaderMenu(false);
+                                handleCreateSkillFromChat();
+                              }}
+                              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-claude-textSecondary hover:bg-claude-surfaceHover hover:text-claude-text"
+                            >
+                              <Sparkles className="h-3.5 w-3.5 text-claude-accent" /> Create skill from chat
+                            </button>
+                            <div className="my-1 border-t border-claude-border" />
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setShowHeaderMenu(false);
+                                handleExport('md');
+                              }}
+                              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-claude-textSecondary hover:bg-claude-surfaceHover hover:text-claude-text"
+                            >
+                              <Download className="h-3.5 w-3.5" /> Export Markdown
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setShowHeaderMenu(false);
+                                handleExport('json');
+                              }}
+                              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-claude-textSecondary hover:bg-claude-surfaceHover hover:text-claude-text"
+                            >
+                              <Download className="h-3.5 w-3.5" /> Export JSON
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setShowHeaderMenu(false);
+                                handleExport('pdf');
+                              }}
+                              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-claude-textSecondary hover:bg-claude-surfaceHover hover:text-claude-text"
+                            >
+                              <Download className="h-3.5 w-3.5 text-claude-accent" /> Export PDF
+                            </button>
+                            <div className="my-1 border-t border-claude-border" />
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setShowHeaderMenu(false);
+                                setConfirmDeleteId(activeConversation.id);
+                              }}
+                              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-red-400 hover:bg-red-500/10"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" /> Delete chat
+                            </button>
+                          </div>
+                        </>
+                      )}
+                    </>
+                  )
+                ) : (
+                  <span className="text-xs font-medium text-claude-textSecondary">
+                    {activeProject ? 'New chat in project' : 'New Chat'}
+                  </span>
+                )}
+              </>
             )}
           </div>
 
@@ -1582,7 +1764,83 @@ const MainWorkspace: React.FC = () => {
           </div>
         </header>
 
-        {/* Split View: Chat + Artifacts */}
+        {/* Main Content: Claude-style Projects View vs Chat View */}
+        {mainView !== 'chat' ? (
+          <ProjectsView
+            mode={mainView === 'project-detail' ? 'detail' : 'list'}
+            projects={projects}
+            selectedProjectId={viewingProjectId}
+            conversations={conversations}
+            createDialogTrigger={createProjectTrigger}
+            models={models}
+            selectedModel={selectedModel}
+            onSelectModel={(mid) => setSelectedModel(mid)}
+            agentMode={agentMode}
+            onSelectAgentMode={(m) => setAgentMode(m)}
+            styles={styles}
+            activeStyleId={draftStyleId}
+            onSelectStyle={(sid) => setDraftStyleId(sid)}
+            onManageStyles={() => {
+              setSettingsTab('styles');
+              setShowSettingsModal(true);
+            }}
+            thinking={draftThinking}
+            onChangeThinking={(lvl) => setDraftThinking(lvl)}
+            webEnabled={draftWebEnabled}
+            onToggleWeb={() => setDraftWebEnabled((v) => !v)}
+            researchMode={draftResearchMode}
+            onToggleResearchMode={() => setDraftResearchMode((v) => !v)}
+            incognito={draftIncognito}
+            onToggleIncognito={() => setDraftIncognito((v) => !v)}
+            skills={skills}
+            mcpServers={mcpServers}
+            onToggleMcpServer={async (name, disabled) => {
+              const updated = await window.openGravity.mcpToggleDisabled(name, disabled);
+              setMcpServers(updated);
+            }}
+            voiceMode={voiceMode}
+            onToggleVoiceMode={() => setVoiceMode((v) => !v)}
+            voiceLanguage={settings?.voiceLanguage || 'id-ID'}
+            hasWhisperStt={Boolean(
+              settings?.voiceSttUrl || settings?.voiceSttApiKey || settings?.providers?.openai?.apiKey
+            )}
+            onVoiceError={(msg) =>
+              pushToast({ kind: 'error', title: 'Voice Dictation', description: msg })
+            }
+            onRunSlashAction={handleRunSlashAction}
+            onOpenMcpModal={() => setShowMcpModal(true)}
+            onOpenProvidersModal={() => {
+              setSettingsTab('providers');
+              setShowSettingsModal(true);
+            }}
+            onOpenProject={(pid) => {
+              setViewingProjectId(pid);
+              setMainView('project-detail');
+            }}
+            onBackToProjectsList={() => {
+              setMainView('projects-list');
+            }}
+            onSaveProjects={(nextProjects) => {
+              setProjects(nextProjects);
+              window.openGravity.saveProjects(nextProjects);
+            }}
+            onDeleteProject={handleDeleteProject}
+            onStartProjectChat={(projectId, text, atts) => {
+              handleSendMessage(text, atts, projectId);
+            }}
+            onOpenConversation={(convId) => {
+              setMainView('chat');
+              setDraftProjectId(null);
+              setActiveConversationId(convId);
+              setArtifacts([]);
+              setShowArtifactPanel(false);
+            }}
+            onRenameConversation={handleRenameConversation}
+            onDeleteConversation={(convId) => setConfirmDeleteId(convId)}
+            onToggleStarConversation={handleToggleStar}
+            onMoveConversationToProject={handleMoveConversationToProject}
+          />
+        ) : (
         <div className="flex min-w-0 min-h-0 flex-1 overflow-hidden">
           <ChatArea
             conversationKey={activeConversation?.id || '__new__'}
@@ -1661,7 +1919,13 @@ const MainWorkspace: React.FC = () => {
             onStopStreaming={handleStopStreaming}
             onCompactChat={() => handleCompactChat()}
             onRunSlashAction={handleRunSlashAction}
-            onSelectProjectFromMention={(pid) => setActiveProjectId(pid)}
+            onSelectProjectFromMention={(pid) => {
+              if (activeConversation) {
+                handleMoveConversationToProject(activeConversation.id, pid);
+              } else {
+                setDraftProjectId(pid);
+              }
+            }}
             onOpenArtifact={(id) => {
               setActiveArtifactId(id);
               setShowArtifactPanel(true);
@@ -1682,7 +1946,7 @@ const MainWorkspace: React.FC = () => {
               window.openGravity.resolvePermission({ toolCallId, decision })
             }
             onOpenMcpModal={() => setShowMcpModal(true)}
-            onOpenProjectsModal={() => setShowProjectsModal(true)}
+            onOpenProjectsModal={() => setMainView('projects-list')}
             onOpenProvidersModal={() => {
               setSettingsTab('providers');
               setShowSettingsModal(true);
@@ -1798,7 +2062,7 @@ const MainWorkspace: React.FC = () => {
                   window.openGravity.resolvePermission({ toolCallId, decision })
                 }
                 onOpenMcpModal={() => setShowMcpModal(true)}
-                onOpenProjectsModal={() => setShowProjectsModal(true)}
+                onOpenProjectsModal={() => setMainView('projects-list')}
               />
             </div>
           )}
@@ -1845,6 +2109,7 @@ const MainWorkspace: React.FC = () => {
             />
           )}
         </div>
+        )}
       </div>
 
       {/* Confirm Delete Dialog */}
@@ -1892,11 +2157,16 @@ const MainWorkspace: React.FC = () => {
         onClose={() => setShowCommandPalette(false)}
         onNewChat={handleNewChat}
         onSelectConversation={(id) => {
+          setMainView('chat');
+          setDraftProjectId(null);
           setActiveConversationId(id);
           setArtifacts([]);
           setShowArtifactPanel(false);
         }}
-        onSelectProject={(pid) => setActiveProjectId(pid)}
+        onSelectProject={(pid) => {
+          setViewingProjectId(pid);
+          setMainView('project-detail');
+        }}
         onToggleTheme={handleToggleTheme}
         onOpenSettings={(t) => {
           setSettingsTab((t as SettingsTab) || 'general');
@@ -1943,24 +2213,13 @@ const MainWorkspace: React.FC = () => {
           defaultModel={activeModel}
           onRefresh={refreshScheduledTasks}
           onOpenConversation={(convId) => {
+            setMainView('chat');
+            setDraftProjectId(null);
             setActiveConversationId(convId);
             setArtifacts([]);
             setShowArtifactPanel(false);
           }}
           onClose={() => setShowScheduledModal(false)}
-        />
-      )}
-
-      {showProjectsModal && (
-        <ProjectsModal
-          projects={projects}
-          activeProjectId={activeProjectId}
-          onSaveProjects={(nextProjects) => {
-            setProjects(nextProjects);
-            window.openGravity.saveProjects(nextProjects);
-          }}
-          onSelectProject={(pid) => setActiveProjectId(pid)}
-          onClose={() => setShowProjectsModal(false)}
         />
       )}
 

@@ -191,6 +191,7 @@ export interface Project {
   customInstructions: string;
   knowledgeDocs: KnowledgeDoc[];
   alwaysAllowedTools: string[];
+  starred?: boolean;
   createdAt: number;
   updatedAt: number;
 }

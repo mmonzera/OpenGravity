@@ -704,20 +704,27 @@ export class OpenCodeBridge {
               : [];
             return (
               n &&
-              !/embedding|aqa|tts|veo|attribution/i.test(n) &&
+              !/embedding|aqa|tts|veo|attribution|lyria|transcribe|robotics|computer-use|customtools|^models\/gemini-2\.5-flash-lite$/i.test(
+                n
+              ) &&
               (methods.includes('generateContent') || methods.includes('predict'))
             );
           })
           .map((m) => {
             const rawId = String(m.name).replace(/^models\//, '');
-            const supportsImageGen = /image|imagen/i.test(rawId);
+            const disp = String(m.displayName || rawId);
+            const supportsImageGen =
+              /image|imagen|banana/i.test(rawId) || /nano banana/i.test(disp);
             const hasPrev = prevEnabled.has(rawId);
-            const defaultOn = /gemini-2\.5-(pro|flash|flash-image)|gemini-2\.0-flash-exp/i.test(rawId);
+            const defaultOn =
+              /^(gemini-2\.5-(pro|flash|flash-image)|gemini-3\.5-(flash|flash-lite)|gemini-3\.1-flash-image|gemini-3-pro-image)$/i.test(
+                rawId
+              );
             return {
               id: rawId,
-              label: String(m.displayName || rawId),
+              label: disp,
               enabled: hasPrev ? Boolean(prevEnabled.get(rawId)) : defaultOn,
-              supportsThinking: /2\.5|thinking|pro/i.test(rawId) && !supportsImageGen,
+              supportsThinking: /2\.5|3\.5|4-|thinking|pro/i.test(rawId) && !supportsImageGen,
               supportsVision: true,
               supportsImageGen,
               contextWindow: Number(m.inputTokenLimit || 200000),
@@ -836,17 +843,25 @@ export class OpenCodeBridge {
         .filter(
           (mid) =>
             Boolean(mid) &&
-            !/^(text-embedding|embedding|whisper|tts-|dall-e|omni-moderation|babbage|davinci)/i.test(mid)
+            !/^(text-embedding|embedding|whisper|tts-|omni-moderation|babbage|davinci)/i.test(mid)
         );
 
       const models = cleaned.map((mid, idx) => {
         const obj = rawModels.find((x) => (x?.id || x?.name) === mid);
+        const outMods: string[] = Array.isArray(obj?.architecture?.output_modalities)
+          ? obj.architecture.output_modalities
+          : [];
+        const supportsImageGen =
+          outMods.includes('image') ||
+          /image|imagen|banana|flux|seedream|recraft|ideogram|dall-e/i.test(mid);
         return {
           id: mid,
           label: String(obj?.name && obj.name !== mid ? obj.name : mid),
           enabled: prevEnabled.has(mid) ? Boolean(prevEnabled.get(mid)) : cleaned.length <= 14 || idx < 10,
-          supportsThinking: /r1|reasoner|o1|o3|o4|thinking|sonnet-4|opus|qwen3/i.test(mid),
-          supportsVision: /vision|gpt-4o|gpt-4\.1|claude|gemini|vl/i.test(mid),
+          supportsThinking:
+            /r1|reasoner|o1|o3|o4|thinking|sonnet-4|opus|qwen3/i.test(mid) && !supportsImageGen,
+          supportsVision: /vision|gpt-4o|gpt-4\.1|gpt-5|claude|gemini|vl/i.test(mid),
+          supportsImageGen,
           isFree: /:free$|\bfree\b/i.test(mid),
           contextWindow: Number(obj?.context_length || 128000),
         };
@@ -929,6 +944,7 @@ export class OpenCodeBridge {
         if (m.enabled === false) continue;
         const rawMid = String(m.id || '').trim();
         if (!rawMid) continue;
+        if (protocol === 'gemini-openai' && rawMid === 'gemini-2.5-flash-lite') continue;
         const fullId = `${p.id}/${rawMid}`;
         if (seenIds.has(fullId)) continue;
         seenIds.add(fullId);
@@ -939,7 +955,10 @@ export class OpenCodeBridge {
           providerName: p.name || p.id,
           supportsThinking: Boolean(m.supportsThinking),
           supportsVision: m.supportsVision !== false,
-          supportsImageGen: Boolean(m.supportsImageGen || /image|imagen/i.test(rawMid)),
+          supportsImageGen: Boolean(
+            m.supportsImageGen ||
+              /image|imagen|banana|flux|seedream|recraft|ideogram|dall-e/i.test(rawMid)
+          ),
           isFree: Boolean(m.isFree),
           contextWindow: m.contextWindow || 128000,
           description: `${p.name || p.id} • ${rawMid}`,
@@ -1047,8 +1066,9 @@ export class OpenCodeBridge {
     const isOpencodeGo =
       providerCfg?.protocol === 'opencode-cli' ||
       modelProviderId === 'opencode-go';
-    const project = this.storage.getProjectById(payload.projectId);
-    const workspaceDir = payload.workspacePath || project?.workspacePath || getDefaultWorkspaceDir();
+    const project = payload.projectId ? this.storage.getProjectById(payload.projectId) : undefined;
+    const workspaceDir =
+      String(payload.workspacePath || project?.workspacePath || '').trim() || getDefaultWorkspaceDir();
     const turnStartMs = Date.now();
     let outputChars = 0;
     const promptChars =
@@ -1466,16 +1486,19 @@ export class OpenCodeBridge {
     }
 
     const aspectHint = opts.aspectRatio ? ` (${opts.aspectRatio} aspect ratio)` : '';
+    const cleanedPreferred = opts.preferredModel?.replace(/^gemini\//i, '').trim();
     const candidates = Array.from(
       new Set(
         [
-          opts.preferredModel,
+          cleanedPreferred,
           'gemini-2.5-flash-image',
-          'gemini-2.0-flash-exp-image-generation',
+          'gemini-3.1-flash-image',
+          'gemini-3-pro-image',
         ].filter((x): x is string => Boolean(x && x.trim()))
       )
     );
 
+    let quotaErr = '';
     let lastErr = '';
     let imgBase64 = '';
     let mimeType = 'image/png';
@@ -1509,6 +1532,15 @@ export class OpenCodeBridge {
 
         if (!res.ok) {
           const errTxt = await res.text();
+          if (res.status === 429) {
+            if (/limit:\s*0|free_tier/i.test(errTxt)) {
+              quotaErr =
+                'Google Gemini Image API menolak request (HTTP 429 • Free Tier limit: 0). Fitur generate gambar Gemini membutuhkan Billing (Paid Tier 1) aktif pada project API Key kamu di Google AI Studio (https://aistudio.google.com/apikey).';
+              break;
+            }
+            quotaErr = `Google Gemini Image API terkena batas rate-limit/kuota (${cand} • HTTP 429): ${errTxt.slice(0, 260)}`;
+            continue;
+          }
           lastErr = `Gemini Image API (${cand} • HTTP ${res.status}): ${errTxt.slice(0, 320)}`;
           continue;
         }
@@ -1536,50 +1568,42 @@ export class OpenCodeBridge {
     }
 
     if (!imgBase64) {
-      try {
-        const res = await fetch(
-          `https://generativelanguage.googleapis.com/v1beta/models/imagen-3.0-generate-002:predict?key=${encodeURIComponent(apiKey)}`,
-          {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              instances: [{ prompt: cleanPrompt }],
-              parameters: {
-                sampleCount: 1,
-                aspectRatio: opts.aspectRatio || '16:9',
-              },
-            }),
-            signal: opts.signal,
-          }
-        );
-        if (res.ok) {
-          const json: any = await res.json();
-          const pred = json?.predictions?.[0];
-          if (pred?.bytesBase64Encoded) {
-            imgBase64 = String(pred.bytesBase64Encoded);
-            mimeType = String(pred.mimeType || 'image/png');
-            modelUsed = 'imagen-3.0-generate-002';
-          }
-        } else {
-          const errTxt = await res.text();
-          lastErr = lastErr || `Imagen API (HTTP ${res.status}): ${errTxt.slice(0, 320)}`;
-        }
-      } catch (e: any) {
-        if (opts.signal?.aborted) throw e;
-        lastErr = lastErr || e?.message || String(e);
-      }
+      throw new Error(quotaErr || lastErr || 'Failed to generate image via Google Gemini API.');
     }
 
-    if (!imgBase64) {
-      throw new Error(lastErr || 'Failed to generate image via Google Gemini API.');
-    }
+    return this.saveGeneratedImageBuffer(Buffer.from(imgBase64, 'base64'), mimeType, {
+      prompt: cleanPrompt,
+      filename: opts.filename,
+      workspaceDir: opts.workspaceDir,
+      modelUsed,
+      noteText,
+    });
+  }
 
+  private saveGeneratedImageBuffer(
+    imgBuf: Buffer,
+    mimeType: string,
+    opts: {
+      prompt: string;
+      filename?: string;
+      workspaceDir?: string;
+      modelUsed: string;
+      noteText?: string;
+    }
+  ): {
+    assetUrl: string;
+    assetPath: string;
+    workspaceCopyPath?: string;
+    mimeType: string;
+    modelUsed: string;
+    noteText?: string;
+  } {
     const ext = mimeType.includes('jpeg') || mimeType.includes('jpg')
       ? 'jpg'
       : mimeType.includes('webp')
       ? 'webp'
       : 'png';
-    const rawSlug = (opts.filename || cleanPrompt.slice(0, 36) || 'generated-image')
+    const rawSlug = (opts.filename || opts.prompt.slice(0, 36) || 'generated-image')
       .replace(/\.[^.]+$/, '')
       .toLowerCase()
       .replace(/[^a-z0-9_-]+/g, '-')
@@ -1589,7 +1613,6 @@ export class OpenCodeBridge {
     const assetsDir = path.join(os.homedir(), '.opengravity', 'assets');
     fs.mkdirSync(assetsDir, { recursive: true });
     const assetPath = path.join(assetsDir, savedName);
-    const imgBuf = Buffer.from(imgBase64, 'base64');
     fs.writeFileSync(assetPath, imgBuf);
 
     let workspaceCopyPath: string | undefined;
@@ -1607,9 +1630,322 @@ export class OpenCodeBridge {
       assetPath,
       workspaceCopyPath,
       mimeType,
-      modelUsed,
-      noteText,
+      modelUsed: opts.modelUsed,
+      noteText: opts.noteText,
     };
+  }
+
+  private async extractDataUrlOrFetchBuffer(
+    rawUrl: string,
+    signal?: AbortSignal
+  ): Promise<{ buf: Buffer; mimeType: string } | null> {
+    const clean = String(rawUrl || '').trim();
+    if (!clean) return null;
+    const dataMatch = clean.match(/^data:([^;]+);base64,(.+)$/s);
+    if (dataMatch) {
+      return {
+        mimeType: dataMatch[1] || 'image/png',
+        buf: Buffer.from(dataMatch[2], 'base64'),
+      };
+    }
+    if (/^https?:\/\//i.test(clean)) {
+      const r = await fetch(clean, { signal });
+      if (!r.ok) return null;
+      const ab = await r.arrayBuffer();
+      const ct = r.headers.get('content-type') || 'image/png';
+      return {
+        mimeType: ct.split(';')[0].trim() || 'image/png',
+        buf: Buffer.from(ab),
+      };
+    }
+    return null;
+  }
+
+  private async generateImageWithOpenAiCompat(opts: {
+    baseUrl: string;
+    apiKey: string;
+    modelName: string;
+    prompt: string;
+    filename?: string;
+    aspectRatio?: string;
+    workspaceDir?: string;
+    signal?: AbortSignal;
+  }): Promise<{
+    assetUrl: string;
+    assetPath: string;
+    workspaceCopyPath?: string;
+    mimeType: string;
+    modelUsed: string;
+    noteText?: string;
+  }> {
+    const cleanPrompt = String(opts.prompt || '').trim();
+    if (!cleanPrompt) {
+      throw new Error('Image generation prompt cannot be empty.');
+    }
+    const cleanBase = String(opts.baseUrl || '').replace(/\/$/, '');
+    const isOpenRouter = cleanBase.includes('openrouter.ai');
+    const isPureOpenAiImage =
+      cleanBase.includes('api.openai.com') && /^(dall-e-|gpt-image)/i.test(opts.modelName);
+
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (opts.apiKey) headers['Authorization'] = `Bearer ${opts.apiKey}`;
+
+    const aspectHint = opts.aspectRatio ? ` (${opts.aspectRatio} aspect ratio)` : '';
+    let lastErr = '';
+    let resolvedBuf: { buf: Buffer; mimeType: string } | null = null;
+    let noteText = '';
+
+    // Attempt 1: Multimodal Chat Completions (OpenRouter Gemini Nano Banana / GPT Image / Seedream etc.) without tools
+    if (!isPureOpenAiImage) {
+      try {
+        const res = await fetch(`${cleanBase}/chat/completions`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            model: opts.modelName,
+            messages: [
+              {
+                role: 'user',
+                content: `Generate a clean, high-resolution visual image${aspectHint}: ${cleanPrompt}`,
+              },
+            ],
+            modalities: ['image', 'text'],
+            stream: false,
+          }),
+          signal: opts.signal,
+        });
+
+        if (res.ok) {
+          const json: any = await res.json();
+          const msg = json?.choices?.[0]?.message || {};
+          if (typeof msg.content === 'string' && msg.content.trim()) {
+            noteText = msg.content.trim();
+          }
+
+          const imgList: any[] = Array.isArray(msg.images) ? msg.images : [];
+          for (const item of imgList) {
+            const url =
+              item?.image_url?.url || item?.url || (typeof item === 'string' ? item : '');
+            const parsed = await this.extractDataUrlOrFetchBuffer(url, opts.signal);
+            if (parsed) {
+              resolvedBuf = parsed;
+              break;
+            }
+          }
+
+          if (!resolvedBuf && Array.isArray(msg.content)) {
+            for (const part of msg.content) {
+              const url = part?.image_url?.url || part?.url;
+              if (url) {
+                const parsed = await this.extractDataUrlOrFetchBuffer(url, opts.signal);
+                if (parsed) {
+                  resolvedBuf = parsed;
+                  break;
+                }
+              }
+              const inline = part?.inline_data || part?.inlineData;
+              if (inline?.data) {
+                resolvedBuf = {
+                  buf: Buffer.from(String(inline.data), 'base64'),
+                  mimeType: String(inline.mime_type || inline.mimeType || 'image/png'),
+                };
+                break;
+              }
+            }
+          }
+
+          if (!resolvedBuf && typeof msg.content === 'string') {
+            const inlineDataMatch = msg.content.match(/data:image\/[a-zA-Z0-9+.-]+;base64,[A-Za-z0-9+/=]+/);
+            if (inlineDataMatch) {
+              resolvedBuf = await this.extractDataUrlOrFetchBuffer(inlineDataMatch[0], opts.signal);
+            }
+          }
+
+          if (!resolvedBuf) {
+            lastErr = `Model ${opts.modelName} mengembalikan respons tanpa data gambar.`;
+          }
+        } else {
+          const errTxt = await res.text();
+          lastErr = `Image Chat API (${opts.modelName} • HTTP ${res.status}): ${errTxt.slice(0, 320)}`;
+        }
+      } catch (e: any) {
+        if (opts.signal?.aborted) throw e;
+        lastErr = e?.message || String(e);
+      }
+    }
+
+    // Attempt 2: Dedicated Images API (/images for OpenRouter diffusion models, /images/generations for OpenAI-compat)
+    if (!resolvedBuf) {
+      const endpointsToTry = isOpenRouter
+        ? [
+            {
+              url: `${cleanBase}/images`,
+              payload: {
+                model: opts.modelName,
+                prompt: cleanPrompt,
+                aspect_ratio: opts.aspectRatio || '16:9',
+              },
+            },
+            {
+              url: `${cleanBase}/images/generations`,
+              payload: {
+                model: opts.modelName,
+                prompt: cleanPrompt,
+              },
+            },
+          ]
+        : [
+            {
+              url: `${cleanBase}/images/generations`,
+              payload: {
+                model: opts.modelName,
+                prompt: cleanPrompt,
+                n: 1,
+              },
+            },
+          ];
+
+      for (const ep of endpointsToTry) {
+        try {
+          const res = await fetch(ep.url, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify(ep.payload),
+            signal: opts.signal,
+          });
+          if (!res.ok) {
+            const errTxt = await res.text();
+            lastErr = lastErr || `Images API (${opts.modelName} • HTTP ${res.status}): ${errTxt.slice(0, 320)}`;
+            continue;
+          }
+          const json: any = await res.json();
+          const b64 = json?.data?.[0]?.b64_json;
+          if (b64) {
+            resolvedBuf = {
+              buf: Buffer.from(String(b64), 'base64'),
+              mimeType: 'image/png',
+            };
+            break;
+          }
+          const rawUrl =
+            json?.data?.[0]?.url ||
+            json?.images?.[0]?.url ||
+            json?.images?.[0]?.image_url?.url ||
+            '';
+          if (rawUrl) {
+            const parsed = await this.extractDataUrlOrFetchBuffer(rawUrl, opts.signal);
+            if (parsed) {
+              resolvedBuf = parsed;
+              break;
+            }
+          }
+        } catch (e: any) {
+          if (opts.signal?.aborted) throw e;
+          lastErr = lastErr || e?.message || String(e);
+        }
+      }
+    }
+
+    if (!resolvedBuf) {
+      throw new Error(lastErr || `Gagal generate gambar via ${opts.modelName}.`);
+    }
+
+    return this.saveGeneratedImageBuffer(resolvedBuf.buf, resolvedBuf.mimeType, {
+      prompt: cleanPrompt,
+      filename: opts.filename,
+      workspaceDir: opts.workspaceDir,
+      modelUsed: opts.modelName,
+      noteText,
+    });
+  }
+
+  private async generateImageAuto(opts: {
+    prompt: string;
+    filename?: string;
+    aspectRatio?: string;
+    preferredModel?: string;
+    workspaceDir?: string;
+    signal?: AbortSignal;
+  }): Promise<{
+    assetUrl: string;
+    assetPath: string;
+    workspaceCopyPath?: string;
+    mimeType: string;
+    modelUsed: string;
+    noteText?: string;
+  }> {
+    const settings = this.storage.getSettings();
+    const providers = (settings?.providers || {}) as Record<string, any>;
+    const hasGemini = Boolean(
+      (Object.values(providers).find(
+        (p) =>
+          p &&
+          p.enabled !== false &&
+          (p.id === 'gemini' || p.templateId === 'gemini' || p.protocol === 'gemini-openai') &&
+          String(p.apiKey || '').trim()
+      ) as any)?.apiKey ||
+        process.env.GEMINI_API_KEY?.trim() ||
+        process.env.GOOGLE_API_KEY?.trim()
+    );
+
+    let geminiErr: any = null;
+    if (hasGemini) {
+      try {
+        return await this.generateImageWithGoogleGemini(opts);
+      } catch (e: any) {
+        if (opts.signal?.aborted) throw e;
+        geminiErr = e;
+      }
+    }
+
+    const fallbackProviders = Object.values(providers).filter(
+      (p: any) =>
+        p &&
+        p.enabled !== false &&
+        p.protocol !== 'opencode-cli' &&
+        p.protocol !== 'anthropic' &&
+        p.id !== 'gemini' &&
+        String(p.apiKey || '').trim() &&
+        (p.id === 'openrouter' ||
+          String(p.baseUrl || '').includes('openrouter.ai') ||
+          p.id === 'openai' ||
+          String(p.baseUrl || '').includes('api.openai.com'))
+    );
+
+    for (const fp of fallbackProviders as any[]) {
+      const enabledModels: any[] = Array.isArray(fp.models)
+        ? fp.models.filter((m: any) => m?.enabled !== false)
+        : [];
+      const pickedImageModel = enabledModels.find(
+        (m: any) =>
+          m.supportsImageGen ||
+          /image|imagen|banana|flux|seedream|recraft|ideogram|dall-e/i.test(String(m.id || ''))
+      );
+      const modelName =
+        pickedImageModel?.id ||
+        (fp.id === 'openrouter' || String(fp.baseUrl || '').includes('openrouter.ai')
+          ? 'google/gemini-2.5-flash-image'
+          : 'gpt-image-1');
+
+      try {
+        return await this.generateImageWithOpenAiCompat({
+          baseUrl: fp.baseUrl,
+          apiKey: fp.apiKey,
+          modelName,
+          prompt: opts.prompt,
+          filename: opts.filename,
+          aspectRatio: opts.aspectRatio,
+          workspaceDir: opts.workspaceDir,
+          signal: opts.signal,
+        });
+      } catch (e: any) {
+        if (opts.signal?.aborted) throw e;
+        if (!geminiErr) geminiErr = e;
+      }
+    }
+
+    if (geminiErr) throw geminiErr;
+    return await this.generateImageWithGoogleGemini(opts);
   }
 
   private async runViaDirectApiWithHarness(
@@ -1656,10 +1992,18 @@ export class OpenCodeBridge {
     const useLazyMcpRouter = mcpTools.length > 40;
     const thinkingLevel: ThinkingLevel = payload.thinking ?? settings?.defaultThinking ?? 'med';
 
-    // Seamless mode when user selects a dedicated Gemini Image model (e.g. gemini/gemini-2.5-flash-image):
-    // generate the image via Google Gemini native REST API, then either integrate it into the existing
-    // <antArtifact> UI page with gemini-2.5-flash or present it inside Stitch Canvas.
-    if (isGeminiProvider && modelName.includes('image')) {
+    // Seamless mode when user selects a dedicated Image Generation model (Google Gemini, OpenRouter, OpenAI, etc.):
+    // generate the image via its native image endpoint (without unsupported tool_calls), then either integrate it
+    // into the existing <antArtifact> UI page using a companion text/code model or present it in Stitch Canvas.
+    const provModelEntry = Array.isArray(providerCfg.models)
+      ? providerCfg.models.find((m: any) => m?.id === modelName)
+      : undefined;
+    const isDedicatedImageModel =
+      !isAnthropicProvider &&
+      (Boolean(provModelEntry?.supportsImageGen) ||
+        /image|imagen|banana|flux|seedream|recraft|ideogram|dall-e/i.test(modelName));
+
+    if (isDedicatedImageModel) {
       const lastUser = [...payload.messages].reverse().find((m) => m.role === 'user');
       const userReq = String(lastUser?.content || 'Modern editorial hero visual').trim();
       const prevArtifactMsg = [...payload.messages]
@@ -1671,7 +2015,8 @@ export class OpenCodeBridge {
         ? `${userReq}. Style cohesive with web UI design titled "${artifactTitleMatch[1]}".`
         : userReq;
 
-      const genCallId = `gemini-img-${Date.now()}`;
+      const genCallId = `gen-img-${Date.now()}`;
+      const genStartedAt = Date.now();
       emit({
         conversationId: payload.conversationId,
         messageId: payload.messageId,
@@ -1682,17 +2027,47 @@ export class OpenCodeBridge {
           source: 'harness',
           args: { prompt: imagePrompt, model: modelName, aspectRatio: '16:9' },
           status: 'running',
-          startedAt: Date.now(),
+          startedAt: genStartedAt,
         },
       });
 
-      const gen = await this.generateImageWithGoogleGemini({
-        prompt: imagePrompt,
-        aspectRatio: '16:9',
-        preferredModel: modelName,
-        workspaceDir,
-        signal,
-      });
+      let gen: Awaited<ReturnType<OpenCodeBridge['generateImageWithGoogleGemini']>>;
+      try {
+        gen = isGeminiProvider
+          ? await this.generateImageWithGoogleGemini({
+              prompt: imagePrompt,
+              aspectRatio: '16:9',
+              preferredModel: modelName,
+              workspaceDir,
+              signal,
+            })
+          : await this.generateImageWithOpenAiCompat({
+              baseUrl: providerCfg.baseUrl,
+              apiKey,
+              modelName,
+              prompt: imagePrompt,
+              aspectRatio: '16:9',
+              workspaceDir,
+              signal,
+            });
+      } catch (imgErr: any) {
+        emit({
+          conversationId: payload.conversationId,
+          messageId: payload.messageId,
+          type: 'tool-call-update',
+          toolCall: {
+            id: genCallId,
+            name: 'generate_image',
+            source: 'harness',
+            args: { prompt: imagePrompt, model: modelName, aspectRatio: '16:9' },
+            status: 'error',
+            output: imgErr?.message || String(imgErr),
+            startedAt: genStartedAt,
+            finishedAt: Date.now(),
+          },
+        });
+        throw imgErr;
+      }
 
       emit({
         conversationId: payload.conversationId,
@@ -1705,51 +2080,78 @@ export class OpenCodeBridge {
           args: { prompt: imagePrompt, model: modelName, aspectRatio: '16:9' },
           status: 'completed',
           output: `Generated via ${gen.modelUsed}\nAsset URL: ${gen.assetUrl}\nSaved: ${gen.assetPath}`,
-          startedAt: Date.now(),
+          startedAt: genStartedAt,
           finishedAt: Date.now(),
         },
       });
 
       const wantsEmbedInExistingUi = Boolean(
         prevArtifactMsg ||
-          /\b(landing\s*page|halaman|design|ui|tempel|pasang|embed|page|website)\b/i.test(userReq)
+          /\b(landing\s*page|halaman|design|ui|tempel|pasang|embed|page|website|hero|background|section|ganti)\b/i.test(
+            userReq
+          )
       );
 
+      let embedded = false;
       if (wantsEmbedInExistingUi && prevArtifactMsg) {
-        const embedMsgs: any[] = [
-          { role: 'system', content: systemPrompt },
-          ...payload.messages.slice(-8).map((m) => ({
-            role: m.role,
-            content: m.content,
-          })),
-          {
-            role: 'user',
-            content: `An image has just been generated via Google Gemini (${gen.modelUsed}) at URL: ${gen.assetUrl}\nNow update the previous <antArtifact> (reusing its exact \`identifier\` attribute so Stitch Canvas versions it cleanly in place) to integrate \`<img src="${gen.assetUrl}" ... />\` (or CSS background-image) seamlessly into the design per my request: "${userReq}". Emit the complete updated <antArtifact> block.`,
-          },
-        ];
-        await this.callOpenAiCompatStream(
-          'gemini',
-          providerCfg.baseUrl,
-          apiKey,
-          'gemini-2.5-flash',
-          embedMsgs,
-          undefined,
-          thinkingLevel,
-          signal,
-          payload,
-          emit
+        const enabledNonImage = (Array.isArray(providerCfg.models) ? providerCfg.models : []).find(
+          (m: any) =>
+            m?.enabled !== false &&
+            m?.id &&
+            !m?.supportsImageGen &&
+            !/image|imagen|banana|flux|seedream|recraft|ideogram|dall-e/i.test(String(m.id))
         );
-      } else {
+        const companionTextModel = isGeminiProvider
+          ? 'gemini-2.5-flash'
+          : providerId === 'openrouter' || String(providerCfg.baseUrl || '').includes('openrouter.ai')
+          ? enabledNonImage?.id || 'google/gemini-2.5-flash'
+          : providerId === 'openai' || String(providerCfg.baseUrl || '').includes('api.openai.com')
+          ? enabledNonImage?.id || 'gpt-4.1-mini'
+          : enabledNonImage?.id || '';
+
+        if (companionTextModel) {
+          try {
+            const embedMsgs: any[] = [
+              { role: 'system', content: systemPrompt },
+              ...payload.messages.slice(-8).map((m) => ({
+                role: m.role,
+                content: m.content,
+              })),
+              {
+                role: 'user',
+                content: `An image has just been generated via ${gen.modelUsed} at URL: ${gen.assetUrl}\nNow update the previous <antArtifact> (reusing its exact \`identifier\` attribute so Stitch Canvas versions it cleanly in place) to integrate \`<img src="${gen.assetUrl}" ... />\` or CSS \`background-image: url('${gen.assetUrl}')\` seamlessly into the design per my request: "${userReq}". Emit the complete updated <antArtifact> block.`,
+              },
+            ];
+            await this.callOpenAiCompatStream(
+              isGeminiProvider ? 'gemini' : providerId,
+              providerCfg.baseUrl,
+              apiKey,
+              companionTextModel,
+              embedMsgs,
+              undefined,
+              thinkingLevel,
+              signal,
+              payload,
+              emit
+            );
+            embedded = true;
+          } catch {
+            embedded = false;
+          }
+        }
+      }
+
+      if (!embedded) {
         const escPrompt = userReq.replace(/</g, '&lt;').replace(/>/g, '&gt;').slice(0, 140);
         const markdownAndArtifact = [
-          `Gambar berhasil digenerate dengan Google Gemini (\`${gen.modelUsed}\`):`,
+          `Gambar berhasil digenerate dengan \`${gen.modelUsed}\`:`,
           ``,
           `![Generated Image](${gen.assetUrl})`,
           ``,
           `- **Asset URL (siap tempel ke HTML/React):** \`${gen.assetUrl}\``,
           `- **File:** \`${gen.assetPath}\``,
           ``,
-          `<antArtifact identifier="gemini-generated-visual" type="text/html" title="Generated Visual Asset" viewport="desktop">`,
+          `<antArtifact identifier="generated-visual-asset" type="text/html" title="Generated Visual Asset" viewport="desktop">`,
           `<!doctype html>`,
           `<html lang="en">`,
           `<head>`,
@@ -2216,7 +2618,7 @@ export class OpenCodeBridge {
           }
         } else if (call.name === 'generate_image') {
           try {
-            const gen = await this.generateImageWithGoogleGemini({
+            const gen = await this.generateImageAuto({
               prompt: String(parsedArgs.prompt || ''),
               filename: parsedArgs.filename ? String(parsedArgs.filename) : undefined,
               aspectRatio: parsedArgs.aspectRatio ? String(parsedArgs.aspectRatio) : undefined,
@@ -2224,7 +2626,7 @@ export class OpenCodeBridge {
               signal,
             });
             resultOutput = [
-              `Image generated successfully via Google Gemini (${gen.modelUsed}).`,
+              `Image generated successfully (${gen.modelUsed}).`,
               `Canvas Asset URL: ${gen.assetUrl}`,
               `Saved Asset Path: ${gen.assetPath}`,
               gen.workspaceCopyPath ? `Workspace Asset Copy: ${gen.workspaceCopyPath}` : '',
@@ -2351,8 +2753,12 @@ export class OpenCodeBridge {
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
     if (apiKey) headers['Authorization'] = `Bearer ${apiKey}`;
 
+    const effectiveModel =
+      providerId === 'gemini' && modelName === 'gemini-2.5-flash-lite'
+        ? 'gemini-3.5-flash-lite'
+        : modelName;
     const body: any = {
-      model: modelName,
+      model: effectiveModel,
       messages: conversationMsgs,
       stream: true,
     };
@@ -2363,7 +2769,7 @@ export class OpenCodeBridge {
       body.reasoning_effort = thinkingLevel === 'med' ? 'medium' : thinkingLevel;
     }
 
-    const res = await fetch(endpoint, {
+    let res = await fetch(endpoint, {
       method: 'POST',
       headers,
       body: JSON.stringify(body),
@@ -2372,7 +2778,24 @@ export class OpenCodeBridge {
 
     if (!res.ok) {
       const errText = await res.text();
-      throw new Error(`API Error (${res.status}): ${errText.slice(0, 400)}`);
+      if (
+        body.tools &&
+        /support tool|tool use|tool_choice|function calling|tool compatibility/i.test(errText)
+      ) {
+        delete body.tools;
+        res = await fetch(endpoint, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(body),
+          signal,
+        });
+        if (!res.ok) {
+          const retryErrText = await res.text();
+          throw new Error(`API Error (${res.status}): ${retryErrText.slice(0, 400)}`);
+        }
+      } else {
+        throw new Error(`API Error (${res.status}): ${errText.slice(0, 400)}`);
+      }
     }
 
     const reader = res.body?.getReader();
@@ -2602,11 +3025,15 @@ export class OpenCodeBridge {
         }
         const headers: Record<string, string> = { 'Content-Type': 'application/json' };
         if (providerCfg.apiKey) headers['Authorization'] = `Bearer ${providerCfg.apiKey}`;
+        const effectiveUtilModel =
+          providerId === 'gemini' && modelName === 'gemini-2.5-flash-lite'
+            ? 'gemini-3.5-flash-lite'
+            : modelName;
         const res = await fetch(`${base}/chat/completions`, {
           method: 'POST',
           headers,
           body: JSON.stringify({
-            model: modelName,
+            model: effectiveUtilModel,
             messages: [{ role: 'user', content: prompt }],
             stream: false,
           }),

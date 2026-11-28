@@ -319,6 +319,7 @@ export class StorageManager {
     this.ensureColumn('conversations', 'tasks_json', "TEXT DEFAULT '[]'");
     this.ensureColumn('conversations', 'subagents_json', "TEXT DEFAULT '[]'");
     this.ensureColumn('conversations', 'compacted_from_count', 'INTEGER DEFAULT 0');
+    this.ensureColumn('projects', 'starred', 'INTEGER DEFAULT 0');
   }
 
   private ensureColumn(table: string, column: string, definition: string) {
@@ -554,33 +555,44 @@ export class StorageManager {
     if (mergedProviders.gemini?.baseUrl === 'https://generativelanguage.googleapis.com/v1beta') {
       mergedProviders.gemini.baseUrl = 'https://generativelanguage.googleapis.com/v1beta/openai';
     }
+    if (Array.isArray(mergedProviders.gemini?.models)) {
+      const has35Lite = mergedProviders.gemini.models.some((m: any) => m?.id === 'gemini-3.5-flash-lite');
+      const nextGeminiModels: any[] = [];
+      for (const m of mergedProviders.gemini.models) {
+        if (m?.id === 'gemini-2.5-flash-lite') {
+          if (!has35Lite) {
+            nextGeminiModels.push({
+              id: 'gemini-3.5-flash-lite',
+              label: 'Gemini 3.5 Flash Lite',
+              enabled: m.enabled !== false,
+              supportsThinking: false,
+              supportsVision: true,
+              contextWindow: 200000,
+            });
+          }
+          continue;
+        }
+        nextGeminiModels.push(m);
+      }
+      mergedProviders.gemini.models = nextGeminiModels;
+    }
+
+    const migratedDefaultModel =
+      saved.defaultModel === 'gemini/gemini-2.5-flash-lite'
+        ? 'gemini/gemini-3.5-flash-lite'
+        : saved.defaultModel;
+
     return {
       ...base,
       ...saved,
+      defaultModel: migratedDefaultModel,
       providersV2Migrated: true,
       providers: mergedProviders,
     };
   }
 
   private createDefaultProjects() {
-    const defaultWorkspace =
-      fs.existsSync(path.join(process.cwd(), 'package.json'))
-        ? process.cwd()
-        : os.homedir();
-    return [
-      {
-        id: 'proj-default',
-        name: 'Default Workspace',
-        description: 'Workspace utama untuk eksperimen coding dan dokumen di OpenGravity.',
-        workspacePath: defaultWorkspace,
-        customInstructions:
-          'You are running inside OpenGravity, a local-first AI desktop workspace. Prefer clean, production-grade code and interactive artifacts.',
-        knowledgeDocs: [],
-        alwaysAllowedTools: ['read_file', 'list_directory', 'search_files'],
-        createdAt: Date.now(),
-        updatedAt: Date.now(),
-      },
-    ];
+    return [];
   }
 
   private loadFromDb(): StoredState {
@@ -589,7 +601,13 @@ export class StorageManager {
     const settings = parsedSettings
       ? this.mergeSettings(parsedSettings)
       : JSON.parse(JSON.stringify(DEFAULT_SETTINGS));
-    if (parsedSettings && !parsedSettings.providersV2Migrated) {
+    if (
+      parsedSettings &&
+      (!parsedSettings.providersV2Migrated ||
+        JSON.stringify(parsedSettings.providers?.gemini?.models) !==
+          JSON.stringify(settings.providers?.gemini?.models) ||
+        parsedSettings.defaultModel !== settings.defaultModel)
+    ) {
       this.persistSettingsInTx(settings);
     }
 
@@ -598,10 +616,11 @@ export class StorageManager {
       id: r.id,
       name: r.name,
       description: r.description || '',
-      workspacePath: r.workspace_path,
+      workspacePath: r.workspace_path || '',
       customInstructions: r.custom_instructions || '',
       knowledgeDocs: safeJsonParse(r.knowledge_docs_json, []),
       alwaysAllowedTools: safeJsonParse(r.always_allowed_tools_json, []),
+      starred: Boolean(r.starred),
       createdAt: r.created_at,
       updatedAt: r.updated_at,
     }));
@@ -672,16 +691,17 @@ export class StorageManager {
     this.run(`DELETE FROM projects`);
     for (const p of projects) {
       this.run(
-        `INSERT INTO projects (id, name, description, workspace_path, custom_instructions, knowledge_docs_json, always_allowed_tools_json, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO projects (id, name, description, workspace_path, custom_instructions, knowledge_docs_json, always_allowed_tools_json, starred, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           p.id,
           p.name || 'Untitled Project',
           p.description || '',
-          p.workspacePath || os.homedir(),
+          p.workspacePath ?? '',
           p.customInstructions || '',
           JSON.stringify(p.knowledgeDocs || []),
           JSON.stringify(p.alwaysAllowedTools || []),
+          p.starred ? 1 : 0,
           p.createdAt || Date.now(),
           p.updatedAt || Date.now(),
         ]
