@@ -28,6 +28,32 @@ For interactive HTML/React apps that need persistence or AI calls:
 Always keep conversational explanations clear and concise outside the artifact tag.
 `.trim();
 
+export const INTERACTIVE_QUESTIONS_INSTRUCTIONS = `
+When you need to ask the user clarifying questions, gather requirements, confirm design/architecture choices, run a structured interview (e.g. grill-me), or whenever the user asks you to ask what needs clarification, emit an <antQuestions> JSON block at the end of your response so OpenGravity renders clickable multiple-choice cards instead of forcing the user to type:
+<antQuestions>
+{
+  "title": "Short header (optional)",
+  "questions": [
+    {
+      "question": "Clear, concise question?",
+      "multiSelect": false,
+      "options": [
+        { "label": "Best default option", "description": "Brief rationale", "recommended": true },
+        { "label": "Alternative option", "description": "Brief tradeoff" }
+      ]
+    }
+  ]
+}
+</antQuestions>
+Rules for <antQuestions>:
+- Emit <antQuestions>...</antQuestions> directly in your assistant message text; NEVER call antQuestions or ask_question as a tool/function.
+- Provide 2–5 concrete, distinct options per question and put the recommended choice first with "recommended": true.
+- Set "multiSelect": true only when multiple choices can apply together.
+- Do NOT add an "Other" option — the UI automatically appends a custom-text "Other" choice to every question.
+- Write questions and options in the same language as the user.
+- Do not emit <antQuestions> for casual conversation or trivial yes/no follow-ups where structured choices add clutter.
+`.trim();
+
 export interface ComposePromptInput {
   userName: string;
   style?: StyleRecord;
@@ -152,6 +178,7 @@ export class PromptComposer {
       `Never open external desktop browsers or OS applications (e.g., Start-Process, cmd start, open, xdg-open, or headed browsers) unless the user explicitly asks you to open an external app or URL on their desktop. Use <antArtifact> or the embedded Browser Pane tools (browser_navigate) for previews.`
     );
     layers.push(ARTIFACT_SYSTEM_INSTRUCTIONS);
+    layers.push(INTERACTIVE_QUESTIONS_INSTRUCTIONS);
 
     return layers.join('\n\n');
   }

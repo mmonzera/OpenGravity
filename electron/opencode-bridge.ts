@@ -1318,6 +1318,7 @@ export class OpenCodeBridge {
       let emittedText = false;
       const seenTools = new Map<string, any>();
       const rescuedArtifactCalls = new Set<string>();
+      const rescuedQuestionCalls = new Set<string>();
 
       const processLine = (rawLine: string) => {
         const line = rawLine.trim();
@@ -1385,6 +1386,45 @@ export class OpenCodeBridge {
                   type: 'text-delta',
                   delta: `\n\n${tagBlock}\n\n`,
                 });
+              }
+              return;
+            }
+
+            // Rescue malformed <antQuestions> or ask_question tool calls from OpenCode CLI models
+            if (/^<?antquestions\b|^ask_question$/i.test(trimmedToolName)) {
+              if (
+                (state?.status === 'completed' || state?.status === 'error') &&
+                !rescuedQuestionCalls.has(callId)
+              ) {
+                rescuedQuestionCalls.add(callId);
+                let tagBlock = '';
+                const inputPayload = state?.input || part?.input;
+                if (/<antQuestions\b/i.test(trimmedToolName) || trimmedToolName.startsWith('<')) {
+                  tagBlock = trimmedToolName.startsWith('<')
+                    ? trimmedToolName
+                    : `<${trimmedToolName}`;
+                  if (!/<\/antQuestions>\s*$/i.test(tagBlock)) {
+                    tagBlock += '\n</antQuestions>';
+                  }
+                } else if (
+                  inputPayload &&
+                  typeof inputPayload === 'object' &&
+                  Array.isArray(inputPayload.questions)
+                ) {
+                  tagBlock = `<antQuestions>\n${JSON.stringify(inputPayload, null, 2)}\n</antQuestions>`;
+                } else if (typeof state?.input === 'string' && state.input.trim()) {
+                  tagBlock = `<antQuestions>\n${state.input.trim()}\n</antQuestions>`;
+                }
+
+                if (tagBlock) {
+                  emittedText = true;
+                  emit({
+                    conversationId: payload.conversationId,
+                    messageId: payload.messageId,
+                    type: 'text-delta',
+                    delta: `\n\n${tagBlock}\n\n`,
+                  });
+                }
               }
               return;
             }

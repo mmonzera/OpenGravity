@@ -171,7 +171,57 @@ export class SkillRegistry {
   }
 
   getStarterTemplates(): StarterSkillTemplate[] {
-    return STARTER_SKILLS;
+    const combined: StarterSkillTemplate[] = [...STARTER_SKILLS];
+    const seen = new Set(combined.map((s) => s.name.toLowerCase()));
+    const bundledDir = this.resolveBundledSkillsDir();
+    if (bundledDir) {
+      for (const [, item] of this.scanDir(bundledDir).entries()) {
+        const lower = item.parsed.name.toLowerCase();
+        if (seen.has(lower)) continue;
+        seen.add(lower);
+        combined.push({
+          name: item.parsed.name,
+          description: item.parsed.description,
+          instructions: item.parsed.body,
+        });
+      }
+    }
+    return combined;
+  }
+
+  private resolveBundledSkillsDir(): string | null {
+    const candidates = [
+      path.join(__dirname, '..', 'bundled-skills'),
+      process.resourcesPath ? path.join(process.resourcesPath, 'app.asar', 'bundled-skills') : '',
+      process.resourcesPath ? path.join(process.resourcesPath, 'bundled-skills') : '',
+    ].filter(Boolean);
+
+    for (const dir of candidates) {
+      try {
+        if (fs.existsSync(dir)) return dir;
+      } catch {
+        // Ignore probe errors on inaccessible candidate paths
+      }
+    }
+    return null;
+  }
+
+  private copyDirContentsRecursive(srcDir: string, destDir: string): void {
+    fs.mkdirSync(destDir, { recursive: true });
+    const entries = fs.readdirSync(srcDir, { withFileTypes: true });
+    for (const entry of entries) {
+      const srcPath = path.join(srcDir, entry.name);
+      const destPath = path.join(destDir, entry.name);
+      if (this.isDirectoryOrSymlink(srcDir, entry)) {
+        this.copyDirContentsRecursive(srcPath, destPath);
+      } else if (entry.isFile()) {
+        const buf = fs.readFileSync(srcPath);
+        const existing = fs.existsSync(destPath) ? fs.readFileSync(destPath) : null;
+        if (!existing || !existing.equals(buf)) {
+          fs.writeFileSync(destPath, buf);
+        }
+      }
+    }
   }
 
   private ensureSeeded() {
@@ -182,6 +232,57 @@ export class SkillRegistry {
         fs.mkdirSync(dir, { recursive: true });
         fs.writeFileSync(path.join(dir, 'SKILL.md'), s.instructions, 'utf-8');
       }
+    }
+
+    const markerPath = path.join(this.skillsDir, '.seeded-defaults.json');
+    const seededSet = new Set<string>();
+    try {
+      if (fs.existsSync(markerPath)) {
+        const parsed = JSON.parse(fs.readFileSync(markerPath, 'utf-8'));
+        if (Array.isArray(parsed?.seeded)) {
+          for (const item of parsed.seeded) {
+            if (typeof item === 'string' && item.trim()) {
+              seededSet.add(item.trim().toLowerCase());
+            }
+          }
+        }
+      }
+    } catch {
+      // Treat unreadable marker as empty so missing defaults can be seeded cleanly
+    }
+
+    const bundledDir = this.resolveBundledSkillsDir();
+    if (!bundledDir) return;
+
+    let changed = false;
+    try {
+      const entries = fs.readdirSync(bundledDir, { withFileTypes: true });
+      for (const entry of entries) {
+        if (!this.isDirectoryOrSymlink(bundledDir, entry)) continue;
+        const slug = entry.name;
+        const slugKey = slug.toLowerCase();
+        if (seededSet.has(slugKey)) continue;
+
+        const srcSkillDir = path.join(bundledDir, slug);
+        if (!fs.existsSync(path.join(srcSkillDir, 'SKILL.md'))) continue;
+
+        const targetDir = path.join(this.skillsDir, slug);
+        if (!fs.existsSync(targetDir)) {
+          this.copyDirContentsRecursive(srcSkillDir, targetDir);
+        }
+        seededSet.add(slugKey);
+        changed = true;
+      }
+
+      if (changed) {
+        fs.writeFileSync(
+          markerPath,
+          JSON.stringify({ seeded: Array.from(seededSet).sort() }, null, 2),
+          'utf-8'
+        );
+      }
+    } catch (err) {
+      console.warn('Failed seeding bundled default skills:', err);
     }
   }
 
@@ -342,12 +443,8 @@ export class SkillRegistry {
           }
           continue;
         }
-        fs.mkdirSync(mirrorDir, { recursive: true });
-        const mirrorFile = path.join(mirrorDir, 'SKILL.md');
-        const existingMirror = fs.existsSync(mirrorFile) ? fs.readFileSync(mirrorFile, 'utf-8') : null;
-        if (existingMirror !== item.parsed.body) {
-          fs.writeFileSync(mirrorFile, item.parsed.body, 'utf-8');
-        }
+        const srcSkillDir = path.join(this.skillsDir, item.slug);
+        this.copyDirContentsRecursive(srcSkillDir, mirrorDir);
       }
     } catch (err) {
       console.warn('Skill sync to OpenCode CLI dir failed:', err);

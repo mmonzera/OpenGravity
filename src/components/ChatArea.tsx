@@ -44,6 +44,12 @@ import {
   extractArtifactsFromText,
   extractArtifactsFromToolCalls,
 } from '../utils/artifactParser';
+import {
+  extractQuestionsFromText,
+  extractQuestionsFromToolCalls,
+  InteractiveQuestionBlock,
+} from '../utils/questionParser';
+import { InteractiveQuestionsCard } from './InteractiveQuestionsCard';
 import { getSiblingInfo } from '../utils/conversationTree';
 import { deriveLiveFocus } from '../utils/toolSummary';
 import { MessageActions } from './MessageActions';
@@ -1411,7 +1417,12 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     const rawArtifacts: ArtifactItem[] = [];
     const mapped = threadMessages.map((msg) => {
       if (msg.role !== 'assistant') {
-        return { msg, cleanMarkdown: msg.content, artifacts: [] as ArtifactItem[] };
+        return {
+          msg,
+          cleanMarkdown: msg.content,
+          artifacts: [] as ArtifactItem[],
+          questionBlocks: [] as InteractiveQuestionBlock[],
+        };
       }
       const parsed = extractArtifactsFromText(msg.content, msg.id, rawArtifacts);
       rawArtifacts.push(...parsed.artifacts);
@@ -1430,11 +1441,27 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
           .join('');
         combinedMarkdown = `${combinedMarkdown}${extraMarkers}`;
       }
+
+      const qParsed = extractQuestionsFromText(combinedMarkdown, msg.id);
+      const toolQuestions = extractQuestionsFromToolCalls(msg.toolCalls, msg.id);
+      let finalMarkdown = qParsed.cleanMarkdown;
+      if (toolQuestions.length > 0) {
+        const qMarkers = toolQuestions
+          .map((qb) => `\n\n:::questions[${qb.id}|done]:::\n\n`)
+          .join('');
+        finalMarkdown = `${finalMarkdown}${qMarkers}`;
+      }
+
       const msgArts = applyArtifactOverrides(
         [...parsed.artifacts, ...toolArts],
         conversationArtifacts
       );
-      return { msg, cleanMarkdown: combinedMarkdown, artifacts: msgArts };
+      return {
+        msg,
+        cleanMarkdown: finalMarkdown,
+        artifacts: msgArts,
+        questionBlocks: [...qParsed.questionBlocks, ...toolQuestions],
+      };
     });
     const allArtifacts = applyArtifactOverrides(rawArtifacts, conversationArtifacts);
     return { mapped, allArtifacts };
@@ -1502,15 +1529,37 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     cleanMd: string,
     msgArtifacts: ArtifactItem[],
     citations?: ChatMessage['citations'],
-    msgStreaming?: boolean
+    msgStreaming?: boolean,
+    msgQuestionBlocks: InteractiveQuestionBlock[] = [],
+    alreadyAnswered = false
   ) => {
-    const segments = cleanMd.split(/(:::artifact\[[^\]]+\]:::)/g);
+    const segments = cleanMd.split(/(:::artifact\[[^\]]+\]:::|:::questions\[[^\]]+\]:::)/g);
     let lastMarkdownIdx = -1;
     segments.forEach((seg, idx) => {
-      if (!/^:::artifact\[/.test(seg) && seg.trim()) lastMarkdownIdx = idx;
+      if (!/^:::(?:artifact|questions)\[/.test(seg) && seg.trim()) lastMarkdownIdx = idx;
     });
 
     return segments.map((seg, idx) => {
+      const qMatch = seg.match(/^:::questions\[([^|\]]+)(?:\|([^\]]+))?\]:::$/);
+      if (qMatch) {
+        const [, qId] = qMatch;
+        const qBlock = msgQuestionBlocks.find((b) => b.id === qId);
+        if (!qBlock) return null;
+        return (
+          <InteractiveQuestionsCard
+            key={`${qBlock.id}-${idx}`}
+            block={qBlock}
+            alreadyAnswered={alreadyAnswered}
+            disabled={Boolean(isStreaming || msgStreaming)}
+            onSubmitAnswers={(formatted) => {
+              if (isStreaming) return;
+              onSendMessage(formatted, []);
+              window.requestAnimationFrame(() => scrollToBottom(false));
+            }}
+          />
+        );
+      }
+
       const match = seg.match(
         /^:::artifact\[([^|]+)\|([^|]+)\|([^|\]]+)(?:\|([^|]+)\|([^\]]+))?\]:::$/
       );
@@ -1765,7 +1814,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
           className="min-h-0 flex-1 overflow-y-auto px-4 py-6 sm:px-6"
         >
           <div className="mx-auto max-w-[760px] space-y-8 pb-10 pt-2">
-            {parsedMessages.mapped.map(({ msg, cleanMarkdown, artifacts }) => {
+            {parsedMessages.mapped.map(({ msg, cleanMarkdown, artifacts, questionBlocks }, msgIdx) => {
               const branchInfo = getSiblingInfo(allMessages, msg.id);
               const isEditing = editingMsgId === msg.id;
 
@@ -1919,11 +1968,15 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
             }
 
             const isLatestAssistant = msg.id === lastAssistantId;
+            const hasLaterMessage = msgIdx < parsedMessages.mapped.length - 1;
             const msgStreamingArtTitle =
               artifacts.find((a) => a.isStreaming)?.title || null;
             const showTasks = isLatestAssistant && activeTasks && activeTasks.length > 0;
             const visibleToolCalls = (msg.toolCalls || []).filter(
-              (tc) => !/^<?antartifact\b/i.test(String(tc.name || '').trim())
+              (tc) =>
+                !/^<?antartifact\b|^<?antquestions\b|^ask_question$/i.test(
+                  String(tc.name || '').trim()
+                )
             );
             const hasTrace = Boolean(
               msg.isStreaming ||
@@ -1974,7 +2027,9 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                     cleanMarkdown,
                     artifacts,
                     msg.citations,
-                    Boolean(msg.isStreaming)
+                    Boolean(msg.isStreaming),
+                    questionBlocks,
+                    hasLaterMessage
                   )}
                 </div>
 
