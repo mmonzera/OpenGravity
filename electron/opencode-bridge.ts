@@ -1316,16 +1316,17 @@ export class OpenCodeBridge {
       let buffer = '';
       let stderr = '';
       let emittedText = false;
+      let shortCircuitedForQuestion = false;
       const seenTools = new Map<string, any>();
       const rescuedArtifactCalls = new Set<string>();
       const rescuedQuestionCalls = new Set<string>();
 
       const processLine = (rawLine: string) => {
         const line = rawLine.trim();
-        if (!line) return;
+        if (!line || shortCircuitedForQuestion) return;
         try {
           const ev = JSON.parse(line);
-          if (ev.sessionID || ev.sessionId) {
+          if ((ev.sessionID || ev.sessionId) && !shortCircuitedForQuestion) {
             const resolvedSessionId = String(ev.sessionID || ev.sessionId);
             this.activeOpencodeSessions.set(payload.conversationId, resolvedSessionId);
             emit({
@@ -1390,8 +1391,8 @@ export class OpenCodeBridge {
               return;
             }
 
-            // Rescue malformed <antQuestions> or ask_question tool calls from OpenCode CLI models
-            if (/^<?antquestions\b|^ask_question$/i.test(trimmedToolName)) {
+            // Rescue malformed <antQuestions>, ask_question, or OpenCode built-in `question` tool calls
+            if (/^<?antquestions\b|^ask_question$|^question$/i.test(trimmedToolName)) {
               if (
                 (state?.status === 'completed' || state?.status === 'error') &&
                 !rescuedQuestionCalls.has(callId)
@@ -1409,9 +1410,19 @@ export class OpenCodeBridge {
                 } else if (
                   inputPayload &&
                   typeof inputPayload === 'object' &&
-                  Array.isArray(inputPayload.questions)
+                  (Array.isArray(inputPayload.questions) ||
+                    typeof inputPayload.questions === 'string' ||
+                    typeof inputPayload.question === 'string' ||
+                    typeof inputPayload.content === 'string' ||
+                    typeof inputPayload.json === 'string')
                 ) {
-                  tagBlock = `<antQuestions>\n${JSON.stringify(inputPayload, null, 2)}\n</antQuestions>`;
+                  if (typeof inputPayload.content === 'string' && inputPayload.content.trim()) {
+                    tagBlock = `<antQuestions>\n${inputPayload.content.trim()}\n</antQuestions>`;
+                  } else if (typeof inputPayload.json === 'string' && inputPayload.json.trim()) {
+                    tagBlock = `<antQuestions>\n${inputPayload.json.trim()}\n</antQuestions>`;
+                  } else {
+                    tagBlock = `<antQuestions>\n${JSON.stringify(inputPayload, null, 2)}\n</antQuestions>`;
+                  }
                 } else if (typeof state?.input === 'string' && state.input.trim()) {
                   tagBlock = `<antQuestions>\n${state.input.trim()}\n</antQuestions>`;
                 }
@@ -1424,6 +1435,20 @@ export class OpenCodeBridge {
                     type: 'text-delta',
                     delta: `\n\n${tagBlock}\n\n`,
                   });
+
+                  // Stop OpenCode CLI cleanly after rescuing interactive `question`/`ask_question`
+                  // so the model pauses for the user's answer instead of looping or guessing.
+                  if (/^(?:question|ask_question)$/i.test(trimmedToolName)) {
+                    shortCircuitedForQuestion = true;
+                    this.activeOpencodeSessions.delete(payload.conversationId);
+                    emit({
+                      conversationId: payload.conversationId,
+                      messageId: payload.messageId,
+                      type: 'opencode-session',
+                      sessionId: '',
+                    });
+                    killProcessTree(child);
+                  }
                 }
               }
               return;
@@ -1536,7 +1561,7 @@ export class OpenCodeBridge {
       child.on('close', (code) => {
         signal.removeEventListener('abort', onAbort);
         if (buffer.trim()) processLine(buffer);
-        if (signal.aborted) {
+        if (signal.aborted || shortCircuitedForQuestion) {
           resolve();
           return;
         }

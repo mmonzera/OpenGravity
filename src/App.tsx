@@ -316,8 +316,8 @@ const MainWorkspace: React.FC = () => {
         const updated = prev.map((conv) => {
           if (conv.id !== ev.conversationId) return conv;
           let nextSessionId = conv.opencodeSessionId;
-          if (ev.type === 'opencode-session' && ev.sessionId) {
-            nextSessionId = ev.sessionId;
+          if (ev.type === 'opencode-session') {
+            nextSessionId = ev.sessionId || undefined;
           }
 
           const nextMsgs = conv.messages.map((msg) => {

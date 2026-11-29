@@ -307,7 +307,7 @@ export const ToolCallCard: React.FC<ToolCallCardProps> = ({ toolCall, onDecision
                     {copiedOutput ? 'Copied' : 'Copy'}
                   </button>
                 </div>
-                <pre className="max-h-56 overflow-auto whitespace-pre-wrap rounded-lg bg-claude-code p-2.5 font-mono text-[11px] leading-relaxed text-claude-text">
+                <pre className="max-h-56 overflow-auto whitespace-pre-wrap rounded-lg bg-claude-code p-2.5 font-mono text-[11px] leading-relaxed text-slate-100">
                   {toolCall.output}
                 </pre>
               </div>
@@ -322,7 +322,7 @@ export const ToolCallCard: React.FC<ToolCallCardProps> = ({ toolCall, onDecision
                   </span>
                 )}
               </div>
-              <pre className="max-h-36 overflow-auto rounded-lg bg-claude-code p-2 font-mono text-[11px] text-claude-textSecondary">
+              <pre className="max-h-36 overflow-auto rounded-lg bg-claude-code p-2 font-mono text-[11px] text-slate-300">
                 {JSON.stringify(toolCall.args, null, 2)}
               </pre>
             </div>

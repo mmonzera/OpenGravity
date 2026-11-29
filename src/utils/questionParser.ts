@@ -9,6 +9,7 @@ export interface InteractiveQuestionOption {
 
 export interface InteractiveQuestionItem {
   id: string;
+  header?: string;
   question: string;
   multiSelect: boolean;
   options: InteractiveQuestionOption[];
@@ -90,6 +91,18 @@ export function normalizeQuestionsPayload(
     }
     if (Array.isArray(obj.questions)) {
       rawList = obj.questions;
+    } else if (typeof obj.questions === 'string') {
+      const parsedQuestions = tryParseJsonTolerantly(obj.questions);
+      if (Array.isArray(parsedQuestions)) {
+        rawList = parsedQuestions;
+      }
+    }
+    if (
+      rawList.length === 0 &&
+      typeof obj.question === 'string' &&
+      (obj.options !== undefined || obj.choices !== undefined)
+    ) {
+      rawList = [obj];
     }
   }
 
@@ -106,11 +119,18 @@ export function normalizeQuestionsPayload(
       qObj.multiSelect ?? qObj.isMultiSelect ?? qObj.is_multi_select ?? qObj.multiple
     );
 
-    const rawOptions = Array.isArray(qObj.options)
-      ? qObj.options
-      : Array.isArray(qObj.choices)
-      ? qObj.choices
-      : [];
+    let rawOptions: unknown[] = [];
+    if (Array.isArray(qObj.options)) {
+      rawOptions = qObj.options;
+    } else if (typeof qObj.options === 'string') {
+      const parsedOpts = tryParseJsonTolerantly(qObj.options);
+      if (Array.isArray(parsedOpts)) rawOptions = parsedOpts;
+    } else if (Array.isArray(qObj.choices)) {
+      rawOptions = qObj.choices;
+    } else if (typeof qObj.choices === 'string') {
+      const parsedChoices = tryParseJsonTolerantly(qObj.choices);
+      if (Array.isArray(parsedChoices)) rawOptions = parsedChoices;
+    }
 
     const options: InteractiveQuestionOption[] = [];
     rawOptions.forEach((rawOpt, oIdx) => {
@@ -152,11 +172,13 @@ export function normalizeQuestionsPayload(
     });
 
     if (options.length > 0) {
+      const rawHeader = typeof qObj.header === 'string' ? qObj.header.trim() : '';
       questions.push({
         id:
           typeof qObj.id === 'string' && qObj.id.trim()
             ? qObj.id.trim()
             : `${blockPrefix}-q${qIdx}`,
+        header: rawHeader ? rawHeader.slice(0, 32) : undefined,
         question: questionText,
         multiSelect,
         options,
@@ -224,7 +246,7 @@ export function extractQuestionsFromToolCalls(
   const blocks: InteractiveQuestionBlock[] = [];
   for (const tc of toolCalls) {
     const rawName = String(tc.name || '').trim();
-    if (!/^<?antquestions\b|^ask_question$/i.test(rawName)) {
+    if (!/^<?antquestions\b|^ask_question$|^question$/i.test(rawName)) {
       continue;
     }
 

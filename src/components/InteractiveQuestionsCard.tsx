@@ -315,9 +315,11 @@ export const InteractiveQuestionsCard: React.FC<InteractiveQuestionsCardProps> =
                 }`}
               >
                 {answered && !isActive && (
-                  <Check className="h-3 w-3 text-claude-accent" />
+                  <Check className="h-3 w-3 shrink-0 text-claude-accent" />
                 )}
-                <span className="tabular-nums">Q{idx + 1}</span>
+                <span className="max-w-[140px] truncate tabular-nums">
+                  {q.header || `Q${idx + 1}`}
+                </span>
               </button>
             );
           })}

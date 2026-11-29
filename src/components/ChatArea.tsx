@@ -1974,7 +1974,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
             const showTasks = isLatestAssistant && activeTasks && activeTasks.length > 0;
             const visibleToolCalls = (msg.toolCalls || []).filter(
               (tc) =>
-                !/^<?antartifact\b|^<?antquestions\b|^ask_question$/i.test(
+                !/^<?antartifact\b|^<?antquestions\b|^ask_question$|^question$/i.test(
                   String(tc.name || '').trim()
                 )
             );

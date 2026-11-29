@@ -46,7 +46,7 @@ When you need to ask the user clarifying questions, gather requirements, confirm
 }
 </antQuestions>
 Rules for <antQuestions>:
-- Emit <antQuestions>...</antQuestions> directly in your assistant message text; NEVER call antQuestions or ask_question as a tool/function.
+- Emit <antQuestions>...</antQuestions> directly in your assistant message text; NEVER call OpenCode's built-in \`question\`, \`ask_question\`, or \`antQuestions\` as a tool/function (OpenCode CLI's \`question\` tool fails in non-interactive runs). Always emit \`<antQuestions>...</antQuestions>\` directly in your assistant message text.
 - Provide 2–5 concrete, distinct options per question and put the recommended choice first with "recommended": true.
 - Set "multiSelect": true only when multiple choices can apply together.
 - Do NOT add an "Other" option — the UI automatically appends a custom-text "Other" choice to every question.
